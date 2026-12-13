@@ -227,6 +227,16 @@ function Library.new(options)
 
 	self:_buildArrayList()
 
+	self.TooltipsEnabled = true
+	self:_buildTooltip()
+
+	self.WatermarkEnabled = false
+	self.WatermarkText = options.Watermark or self.Title
+	self.WatermarkSuffix = options.WatermarkSuffix or "X"
+	self.WatermarkColor = "Acento"
+	self.WatermarkCorner = "Arriba Izq"
+	self:_buildWatermark()
+
 	self.Notifications = box(self.Gui, {
 		Name = "Notifications",
 		AnchorPoint = Vector2.new(1, 1),
@@ -267,6 +277,9 @@ function Library.new(options)
 	end)
 
 	self:_connect(UserInputService.InputChanged, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement then
+			self:_moveTooltip()
+		end
 		if self.IsOpen and input.UserInputType == Enum.UserInputType.MouseWheel then
 			self.Scroll -= input.Position.Z * 60
 			self:_arrange()
@@ -416,10 +429,132 @@ function Library:_buildArrayList()
 	create("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) }, clip)
 end
 
+function Library:_buildTooltip()
+	self.Tooltip = box(self.Gui, {
+		Name = "Tooltip",
+		AutomaticSize = Enum.AutomaticSize.XY,
+		BackgroundColor3 = THEME.Background,
+		BackgroundTransparency = 0.15,
+		Visible = false,
+		ZIndex = 10,
+	})
+	corners(self.Tooltip, 6, 6)
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 5),
+		PaddingBottom = UDim.new(0, 5),
+		PaddingLeft = UDim.new(0, 8),
+		PaddingRight = UDim.new(0, 8),
+	}, self.Tooltip)
+	self.TooltipLabel = label(self.Tooltip, {
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Size = UDim2.fromOffset(0, 0),
+		Font = Enum.Font.SourceSans,
+		TextSize = 16,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	create("UISizeConstraint", { MaxSize = Vector2.new(230, 400) }, self.TooltipLabel)
+end
+
+function Library:_moveTooltip()
+	if not self.Tooltip.Visible then
+		return
+	end
+	local mouse = UserInputService:GetMouseLocation()
+	local screen = self:_screen()
+	local size = self.Tooltip.AbsoluteSize
+	local x, y = mouse.X + 16, mouse.Y + 12
+	if x + size.X > screen.X then
+		x = mouse.X - size.X - 8
+	end
+	if y + size.Y > screen.Y then
+		y = mouse.Y - size.Y - 8
+	end
+	self.Tooltip.Position = UDim2.fromOffset(math.max(0, x), math.max(0, y))
+end
+
+function Library:_hideTooltip()
+	self.TooltipOwner = nil
+	self.Tooltip.Visible = false
+end
+
+function Library:_tooltip(target, text)
+	if not text then
+		return
+	end
+	target.MouseEnter:Connect(function()
+		if not self.IsOpen or not self.TooltipsEnabled then
+			return
+		end
+		self.TooltipOwner = target
+		self.TooltipLabel.Text = text
+		self.Tooltip.Visible = true
+		self:_moveTooltip()
+	end)
+	target.MouseLeave:Connect(function()
+		if self.TooltipOwner == target then
+			self:_hideTooltip()
+		end
+	end)
+end
+
+function Library:_buildWatermark()
+	self.Watermark = box(self.Gui, {
+		Name = "Watermark",
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 34),
+		Visible = false,
+		ZIndex = 0,
+	})
+	self:_glass(self.Watermark, "header")
+	create("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, self.Watermark)
+	create("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, self.Watermark)
+
+	local function part(order)
+		return label(self.Watermark, {
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.new(0, 0, 1, 0),
+			LayoutOrder = order,
+			FontFace = Font.new(FONT_FILE, Enum.FontWeight.Bold, Enum.FontStyle.Italic),
+			TextSize = 24,
+		})
+	end
+	self.WatermarkMain = part(1)
+	self.WatermarkExtra = part(2)
+
+	table.insert(self.Refreshers, function()
+		self:_updateWatermark()
+	end)
+end
+
+function Library:_updateWatermark()
+	local color = self.Style.Accent
+	if self.WatermarkColor == "Blanco" then
+		color = THEME.Text
+	elseif ACCENTS[self.WatermarkColor] then
+		color = ACCENTS[self.WatermarkColor]
+	end
+	self.WatermarkMain.Text = self.WatermarkText
+	self.WatermarkExtra.Text = self.WatermarkSuffix
+	self.WatermarkExtra.TextColor3 = color
+	self.Watermark.Visible = self.WatermarkEnabled
+
+	local corner = self.WatermarkCorner
+	local right = corner == "Arriba Der"
+	local bottom = corner == "Abajo Izq"
+	self.Watermark.AnchorPoint = Vector2.new(right and 1 or 0, bottom and 1 or 0)
+	self.Watermark.Position = UDim2.new(right and 1 or 0, right and -16 or 16, bottom and 1 or 0, bottom and -16 or 60)
+	self:_placeArray()
+end
+
 function Library:_placeArray()
 	local right = self.ArraySide == "Derecha"
+	local shared = self.WatermarkEnabled and self.WatermarkCorner == (right and "Arriba Der" or "Arriba Izq")
 	self.ArrayList.AnchorPoint = Vector2.new(right and 1 or 0, 0)
-	self.ArrayList.Position = UDim2.new(right and 1 or 0, right and -16 or 16, 0, 60)
+	self.ArrayList.Position = UDim2.new(right and 1 or 0, right and -16 or 16, 0, shared and 104 or 60)
 	self.ArrayHeader.Visible = self.ArrayTitle
 	self.ArrayBody.Position = UDim2.fromOffset(0, self.ArrayTitle and HEADER_H + 8 or 0)
 end
@@ -483,6 +618,7 @@ function Library:SetOpen(open)
 	else
 		self.Dragging = nil
 		self:_cancelListen()
+		self:_hideTooltip()
 	end
 	self:_applyFade(self.Fades, open, 0.3)
 
@@ -779,7 +915,7 @@ function Library:_arrange()
 	end
 end
 
-function Library:Panel(name)
+function Library:Panel(name, tooltip)
 	local panel = setmetatable({
 		Library = self,
 		Name = name,
@@ -831,6 +967,7 @@ function Library:Panel(name)
 			end
 		end
 	end)
+	self:_tooltip(header, tooltip or "Arrastra para mover. Clic derecho: plegar.")
 	header.MouseButton2Click:Connect(function()
 		panel.Collapsed = not panel.Collapsed
 		panel:_layout()
@@ -850,8 +987,25 @@ function Library:_buildSettings()
 	local panel = self:Panel("Ajustes")
 	self.SettingsPanel = panel
 
-	local look = panel:Module({ Name = "Apariencia", Static = true, Internal = true })
+	local look = panel:Module({
+		Name = "Apariencia",
+		Tooltip = "Colores, transparencia y tamaño de la interfaz.",
+		Static = true,
+		Internal = true,
+	})
+	look:Toggle({
+		Name = "Tooltips",
+		Tooltip = "Muestra estos cuadros de ayuda al pasar el mouse.",
+		Default = true,
+		Callback = function(value)
+			self.TooltipsEnabled = value
+			if not value then
+				self:_hideTooltip()
+			end
+		end,
+	})
 	look:Slider({
+		Tooltip = "Transparencia del fondo de paneles y avisos.",
 		Name = "Transp",
 		Min = 0,
 		Max = 1,
@@ -863,6 +1017,7 @@ function Library:_buildSettings()
 		end,
 	})
 	look:Slider({
+		Tooltip = "Cuánto se oscurece el juego con el menú abierto.",
 		Name = "Oscuro",
 		Min = 0,
 		Max = 1,
@@ -878,6 +1033,7 @@ function Library:_buildSettings()
 	})
 	look:Toggle({
 		Name = "Blur",
+		Tooltip = "Desenfoque detrás de los cuadros.",
 		Default = true,
 		Callback = function(value)
 			self.Style.Blur = value
@@ -886,6 +1042,7 @@ function Library:_buildSettings()
 	})
 	look:Toggle({
 		Name = "Sombras",
+		Tooltip = "Sombras y brillos de la interfaz.",
 		Default = true,
 		Callback = function(value)
 			self.Style.Shadows = value
@@ -894,6 +1051,7 @@ function Library:_buildSettings()
 	})
 	look:Dropdown({
 		Name = "Color",
+		Tooltip = "Color de lo que está activado.",
 		Options = { "Verde", "Rojo", "Azul", "Morado", "Rosa", "Amarillo" },
 		Default = "Verde",
 		Callback = function(value)
@@ -902,6 +1060,7 @@ function Library:_buildSettings()
 	})
 	look:Dropdown({
 		Name = "Tamaño",
+		Tooltip = "Escala de los paneles.",
 		Options = { "80%", "90%", "100%", "115%", "130%" },
 		Default = "100%",
 		Callback = function(value)
@@ -910,8 +1069,55 @@ function Library:_buildSettings()
 		end,
 	})
 
+	local mark = panel:Module({
+		Name = "Watermark",
+		Tooltip = "Tu marca en una esquina. Clic derecho para editarla.",
+		Internal = true,
+		Callback = function(enabled)
+			self.WatermarkEnabled = enabled
+			self:_updateWatermark()
+		end,
+	})
+	mark:Input({
+		Name = "Texto",
+		Tooltip = "Parte blanca del watermark. Enter para aplicar.",
+		Default = self.WatermarkText,
+		Callback = function(value)
+			self.WatermarkText = value
+			self:_updateWatermark()
+		end,
+	})
+	mark:Input({
+		Name = "Final",
+		Tooltip = "Parte de color, por ejemplo X o V5. Enter para aplicar.",
+		Default = self.WatermarkSuffix,
+		Callback = function(value)
+			self.WatermarkSuffix = value
+			self:_updateWatermark()
+		end,
+	})
+	mark:Dropdown({
+		Name = "Tono",
+		Tooltip = "Color de la parte final.",
+		Options = { "Acento", "Blanco", "Verde", "Rojo", "Azul", "Morado", "Rosa", "Amarillo" },
+		Callback = function(value)
+			self.WatermarkColor = value
+			self:_updateWatermark()
+		end,
+	})
+	mark:Dropdown({
+		Name = "En",
+		Tooltip = "Esquina donde aparece.",
+		Options = { "Arriba Izq", "Arriba Der", "Abajo Izq" },
+		Callback = function(value)
+			self.WatermarkCorner = value
+			self:_updateWatermark()
+		end,
+	})
+
 	local array = panel:Module({
 		Name = "ArrayList",
+		Tooltip = "Lista en pantalla de los módulos activos.",
 		Internal = true,
 		Callback = function(enabled)
 			self.ArrayEnabled = enabled
@@ -920,6 +1126,7 @@ function Library:_buildSettings()
 	})
 	array:Dropdown({
 		Name = "Lado",
+		Tooltip = "Lado de la pantalla de la lista.",
 		Options = { "Derecha", "Izquierda" },
 		Callback = function(value)
 			self.ArraySide = value
@@ -928,6 +1135,7 @@ function Library:_buildSettings()
 	})
 	array:Toggle({
 		Name = "Titulo",
+		Tooltip = "Muestra la cabecera de la lista.",
 		Default = true,
 		Callback = function(value)
 			self.ArrayTitle = value
@@ -936,6 +1144,7 @@ function Library:_buildSettings()
 	})
 	array:Dropdown({
 		Name = "Orden",
+		Tooltip = "Ordena por largo del nombre o alfabéticamente.",
 		Options = { "Largo", "A-Z" },
 		Callback = function(value)
 			self.ArrayLayout.SortOrder = value == "A-Z" and Enum.SortOrder.Name or Enum.SortOrder.LayoutOrder
@@ -944,6 +1153,7 @@ function Library:_buildSettings()
 
 	local notify = panel:Module({
 		Name = "Notificaciones",
+		Tooltip = "Avisos en la esquina inferior derecha.",
 		Internal = true,
 		Callback = function(enabled)
 			self.NotifyEnabled = enabled
@@ -951,6 +1161,7 @@ function Library:_buildSettings()
 	})
 	notify:Slider({
 		Name = "Duracion",
+		Tooltip = "Segundos que dura cada aviso.",
 		Min = 1,
 		Max = 10,
 		Default = self.NotifyDuration,
@@ -960,14 +1171,22 @@ function Library:_buildSettings()
 	})
 	notify:Toggle({
 		Name = "Avisos",
+		Tooltip = "Avisa al activar o desactivar módulos.",
 		Default = false,
 		Callback = function(value)
 			self.NotifyToggles = value
 		end,
 	})
 
-	local configs = panel:Module({ Name = "Configs", Static = true, Internal = true, NoSave = true })
+	local configs = panel:Module({
+		Name = "Configs",
+		Tooltip = "Guarda y carga tus configuraciones.",
+		Static = true,
+		Internal = true,
+		NoSave = true,
+	})
 	local nameBox = configs:_textBox("Nombre")
+	self:_tooltip(nameBox, "Nombre para la nueva config.")
 	local selectButton, autoButton
 	local function refresh()
 		local selected = self.Selected
@@ -984,6 +1203,7 @@ function Library:_buildSettings()
 	end
 	selectButton = configs:Button({
 		Name = "",
+		Tooltip = "Config seleccionada. Clic para cambiar.",
 		Callback = function()
 			step(1)
 		end,
@@ -993,6 +1213,7 @@ function Library:_buildSettings()
 	end)
 	configs:Button({
 		Name = "Guardar",
+		Tooltip = "Guarda el estado actual.",
 		Callback = function()
 			local name = string.sub(string.match(nameBox.Text, "^%s*(.-)%s*$"), 1, 20)
 			if name == "" then
@@ -1006,6 +1227,7 @@ function Library:_buildSettings()
 	})
 	configs:Button({
 		Name = "Cargar",
+		Tooltip = "Aplica la config seleccionada.",
 		Callback = function()
 			local name = self.Selected
 			if name and self:LoadConfig(name) then
@@ -1016,6 +1238,7 @@ function Library:_buildSettings()
 	})
 	configs:Button({
 		Name = "Borrar",
+		Tooltip = "Elimina la config seleccionada.",
 		Callback = function()
 			local name = self.Selected
 			if name then
@@ -1027,6 +1250,7 @@ function Library:_buildSettings()
 	})
 	autoButton = configs:Button({
 		Name = "",
+		Tooltip = "Carga esta config sola al ejecutar.",
 		Callback = function()
 			local selected = self.Selected
 			if selected then
@@ -1038,10 +1262,17 @@ function Library:_buildSettings()
 	})
 	refresh()
 
-	local menu = panel:Module({ Name = "Menu", Static = true, Internal = true, NoSave = true })
+	local menu = panel:Module({
+		Name = "Menu",
+		Tooltip = "Tecla del menú y cierre.",
+		Static = true,
+		Internal = true,
+		NoSave = true,
+	})
 	local keyButton
 	keyButton = menu:Button({
 		Name = "Tecla: " .. self.ToggleKey.Name,
+		Tooltip = "Tecla para abrir y cerrar el menú.",
 		Callback = function()
 			self:_listen(keyButton, function(key)
 				if key == self.ToggleKey then
@@ -1056,11 +1287,13 @@ function Library:_buildSettings()
 	self.MenuKeyButton = keyButton
 	menu:Button({
 		Name = "Cerrar GUI",
+		Tooltip = "Cierra la interfaz y apaga los módulos.",
 		Callback = function()
 			self:Destroy()
 		end,
 	})
 
+	mark:Set(true)
 	array:Set(true)
 	notify:Set(true)
 end
@@ -1140,6 +1373,7 @@ function Panel:Module(options)
 
 	table.insert(self.Modules, module)
 	table.insert(library.Modules, module)
+	library:_tooltip(main, options.Tooltip or "Clic: activar. Clic derecho: ajustes.")
 
 	table.insert(library.Refreshers, function()
 		if module.Enabled then
@@ -1154,6 +1388,7 @@ function Panel:Module(options)
 		local keyRow = module:_row(24)
 		keyRow.LayoutOrder = 1000
 		module.KeyButton = module:_textButton(keyRow)
+		library:_tooltip(module.KeyButton, "Tecla de este módulo. Backspace la quita.")
 		module.KeyButton.MouseButton1Click:Connect(function()
 			library:_listen(module.KeyButton, function(key)
 				if key == library.ToggleKey then
@@ -1303,16 +1538,44 @@ end
 function Module:Button(options)
 	local b = self:_textButton(self:_row(24))
 	b.Text = options.Name
+	self.Library:_tooltip(b, options.Tooltip)
 	b.MouseButton1Click:Connect(function()
 		run(options.Callback)
 	end)
 	return b
 end
 
+function Module:Input(options)
+	local value = tostring(options.Default or "")
+	local input = self:_textBox(options.Name)
+	input.Text = value
+	self.Library:_tooltip(input, options.Tooltip)
+	local function get()
+		return value
+	end
+	local function set(new)
+		if type(new) ~= "string" then
+			return
+		end
+		new = string.sub(new, 1, 24)
+		input.Text = new
+		if new ~= value then
+			value = new
+			run(options.Callback, value)
+		end
+	end
+	input.FocusLost:Connect(function()
+		set(input.Text)
+	end)
+	self:_register(options.Name, get, set)
+	return get
+end
+
 function Module:Toggle(options)
 	local library = self.Library
 	local value = options.Default == true
 	local b = self:_textButton(self:_row(24))
+	library:_tooltip(b, options.Tooltip)
 	local function refresh()
 		b.Text = options.Name .. (value and ": si" or ": no")
 		tween(b, 0.2, { TextColor3 = value and library.Style.Accent or THEME.SubText })
@@ -1341,6 +1604,7 @@ function Module:Dropdown(options)
 	local list = options.Options
 	local index = table.find(list, options.Default) or 1
 	local b = self:_textButton(self:_row(24))
+	self.Library:_tooltip(b, options.Tooltip)
 	local function refresh()
 		b.Text = options.Name .. ": " .. tostring(list[index])
 	end
@@ -1374,6 +1638,7 @@ function Module:Slider(options)
 	local min, max, step = options.Min, options.Max, options.Step or 1
 	local value = math.clamp(options.Default or min, min, max)
 	local row = self:_row(36)
+	library:_tooltip(row, options.Tooltip)
 	local text = label(row, {
 		Size = UDim2.new(1, -12, 0, 20),
 		Position = UDim2.fromOffset(6, 0),
