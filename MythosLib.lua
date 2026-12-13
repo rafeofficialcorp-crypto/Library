@@ -1,11 +1,3 @@
---[[
-	MythosLib - Click GUI estilo "hacked client"
-	RightShift  : abrir / cerrar
-	Clic izq.   : activar módulo
-	Clic der.   : ajustes del módulo  |  en el título: plegar panel
-	Arrastrar el título para mover el panel
-]]
-
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -17,19 +9,19 @@ local THEME = {
 	Text = Color3.fromRGB(255, 255, 255),
 	SubText = Color3.fromRGB(190, 190, 195),
 	Accent = Color3.fromRGB(87, 255, 61),
-	Fallback = Color3.fromRGB(18, 18, 22), -- si el cliente no soporta UIBlur
+	Fallback = Color3.fromRGB(18, 18, 22),
 }
 
-local WIDTH = 150
+local FONT_FILE = "rbxasset://fonts/families/SourceSansPro.json"
+local WIDTH = 113
 local HEADER_H = 40
 local MODULE_H = 47
-local GAP = 6
-local PAD = 8
+local GAP = 14
+local ENTRY_H = 28
+local NOTIFY_W = 220
+local NOTIFY_BODY_H = 40
 local MOUSE_BIND = "MythosLib_Mouse"
 
-----------------------------------------------------------------------
--- Utilidades
-----------------------------------------------------------------------
 local function create(class, props, parent)
 	local inst = Instance.new(class)
 	for k, v in pairs(props or {}) do
@@ -69,7 +61,7 @@ local function label(parent, props)
 		base[k] = v
 	end
 	if props.FontFace then
-		base.Font = nil -- Font pisaría a FontFace (negrita + cursiva)
+		base.Font = nil
 	end
 	return create("TextLabel", base, parent)
 end
@@ -77,7 +69,6 @@ end
 local function button(parent, props)
 	local base = {
 		BackgroundTransparency = 1,
-		BackgroundColor3 = THEME.Text,
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
 		Text = "",
@@ -86,6 +77,17 @@ local function button(parent, props)
 		base[k] = v
 	end
 	return create("TextButton", base, parent)
+end
+
+local function box(parent, props)
+	local base = {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}
+	for k, v in pairs(props) do
+		base[k] = v
+	end
+	return create("Frame", base, parent)
 end
 
 local function corners(parent, top, bottom)
@@ -98,9 +100,8 @@ local function corners(parent, top, bottom)
 	end)
 end
 
--- UIShadow y UIBlur son nuevos: si no existen, no se rompe nada
 local function shadow(parent, radius, color, transparency)
-	local ok, s = pcall(function()
+	local ok, result = pcall(function()
 		local s = Instance.new("UIShadow")
 		s.BlurRadius = UDim.new(0, radius)
 		s.Color = color
@@ -108,24 +109,66 @@ local function shadow(parent, radius, color, transparency)
 		s.Parent = parent
 		return s
 	end)
-	return ok and s or nil
+	return ok and result or nil
 end
 
-local function blur(parent)
-	local ok, b = pcall(function()
+local function blur(parent, transparency)
+	local ok, result = pcall(function()
 		local b = Instance.new("UIBlur")
 		b.Color = Color3.fromRGB(120, 120, 120)
 		b.Strength = Enum.UIBlurStrength.Light
-		b.Transparency = 0.11
+		b.Transparency = transparency
 		b.Parent = parent
 		return b
 	end)
-	return ok and b or nil
+	return ok and result or nil
 end
 
-----------------------------------------------------------------------
--- Librería
-----------------------------------------------------------------------
+local function glass(frame, kind)
+	local isHeader = kind == "header"
+	corners(frame, isHeader and 14 or 6, isHeader and 6 or 14)
+
+	local parts = {}
+	local b = blur(frame, isHeader and 0 or 0.11)
+	if b then
+		table.insert(parts, { b, "Transparency" })
+	else
+		frame.BackgroundColor3 = THEME.Fallback
+		frame.BackgroundTransparency = 0.2
+		table.insert(parts, { frame, "BackgroundTransparency" })
+	end
+
+	local dark = shadow(frame, 20, Color3.new(0, 0, 0), 0.5)
+	if dark then
+		table.insert(parts, { dark, "Transparency" })
+	end
+
+	if not isHeader then
+		local glow = shadow(frame, 120, Color3.new(1, 1, 1), 0.9)
+		if glow then
+			table.insert(parts, { glow, "Transparency" })
+		end
+	end
+
+	return parts
+end
+
+local function heading(parent, text)
+	local title = label(parent, {
+		Text = text,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.new(1, 0, 0, 32),
+		FontFace = Font.new(FONT_FILE, Enum.FontWeight.Bold, Enum.FontStyle.Italic),
+		TextScaled = true,
+		TextSize = 20,
+		TextWrapped = true,
+	})
+	create("UITextSizeConstraint", { MaxTextSize = 20 }, title)
+	local glow = shadow(title, 90, Color3.new(1, 1, 1), 0.5)
+	return title, glow
+end
+
 local Library = {}
 Library.__index = Library
 local Panel = {}
@@ -150,55 +193,41 @@ function Library.new(options)
 	local parent = LocalPlayer:WaitForChild("PlayerGui")
 	local old = parent:FindFirstChild("MythosLib")
 	if old then
-		old:Destroy() -- evita duplicados al ejecutar dos veces
+		old:Destroy()
 	end
 
 	self.Gui = create("ScreenGui", {
 		Name = "MythosLib",
 		DisplayOrder = 100,
 		IgnoreGuiInset = true,
-		ResetOnSpawn = false, -- que no desaparezca al morir
+		ResetOnSpawn = false,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	}, parent)
 
-	-- Fondo oscuro y paneles
-	self.Root = create("Frame", {
+	self.Root = box(self.Gui, {
 		Name = "Bg",
 		BackgroundColor3 = Color3.new(0, 0, 0),
 		BackgroundTransparency = 0.5,
-		BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 1, 0),
 		Visible = false,
-	}, self.Gui)
+	})
 	self:_fade(self.Fades, self.Root, "BackgroundTransparency")
+	self:_fade(self.Fades, shadow(self.Root, 35, Color3.new(0, 0, 0), 0.5), "Transparency")
 
-	-- Un botón Modal libera el mouse incluso en primera persona
 	self.Modal = button(self.Root, { Size = UDim2.new(0, 0, 0, 0), Modal = true })
 
-	-- Lista de módulos activos (arriba a la derecha)
-	self.ArrayList = create("Frame", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -8, 0, 60),
-		Size = UDim2.new(0, 220, 1, -70),
-		BackgroundTransparency = 1,
-		ZIndex = 0, -- con el menú abierto queda detrás de los paneles
-	}, self.Gui)
-	create("UIListLayout", {
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		HorizontalAlignment = Enum.HorizontalAlignment.Right,
-	}, self.ArrayList)
+	self:_buildArrayList()
 
-	-- Notificaciones (abajo a la derecha)
-	self.Notifications = create("Frame", {
+	self.Notifications = box(self.Gui, {
+		Name = "Notifications",
 		AnchorPoint = Vector2.new(1, 1),
-		Position = UDim2.new(1, -12, 1, -12),
-		Size = UDim2.new(0, 250, 0.5, 0),
-		BackgroundTransparency = 1,
-	}, self.Gui)
+		Position = UDim2.new(1, -16, 1, -16),
+		Size = UDim2.new(0, NOTIFY_W, 1, -32),
+	})
 	create("UIListLayout", {
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		VerticalAlignment = Enum.VerticalAlignment.Bottom,
-		Padding = UDim.new(0, 8),
+		Padding = UDim.new(0, 12),
 	}, self.Notifications)
 
 	self:_connect(UserInputService.InputBegan, function(input, processed)
@@ -209,17 +238,16 @@ function Library.new(options)
 			return
 		end
 
-		if self.Listening then -- asignando una tecla
+		if self.Listening then
 			local module = self.Listening
 			self.Listening = nil
 			if input.KeyCode == self.ToggleKey then
-				module:_refreshKey() -- la tecla del menú no se puede asignar
+				module:_refreshKey()
 				self:SetOpen(false)
 			else
 				module:SetKey(input.KeyCode ~= Enum.KeyCode.Backspace and input.KeyCode or nil)
 			end
 		elseif input.KeyCode == self.ToggleKey then
-			-- se ignora "processed": el Shift Lock de Roblox también usa RightShift
 			self:SetOpen(not self.IsOpen)
 		elseif not processed then
 			for _, module in ipairs(self.Modules) do
@@ -230,12 +258,10 @@ function Library.new(options)
 		end
 	end)
 
-	-- Reacomodar si cambia el tamaño de la pantalla
 	self:_connect(self.Gui:GetPropertyChangedSignal("AbsoluteSize"), function()
 		self:_arrange()
 	end)
 
-	-- Arrastre de paneles y sliders, y scroll con la rueda
 	self:_connect(UserInputService.InputChanged, function(input)
 		if self.IsOpen and input.UserInputType == Enum.UserInputType.MouseWheel then
 			self.Scroll -= input.Position.Z * 60
@@ -264,7 +290,6 @@ function Library:_connect(signal, fn)
 	table.insert(self.Connections, signal:Connect(fn))
 end
 
--- Registra una propiedad de transparencia para animarla al abrir/cerrar
 function Library:_fade(list, inst, property)
 	if not inst then
 		return
@@ -275,23 +300,66 @@ function Library:_fade(list, inst, property)
 	end
 end
 
+function Library:_fadeParts(list, parts)
+	for _, part in ipairs(parts) do
+		self:_fade(list, part[1], part[2])
+	end
+end
+
 function Library:_applyFade(list, visible, time)
 	for _, f in ipairs(list) do
 		tween(f[1], time, { [f[2]] = visible and f[3] or 1 })
 	end
 end
 
+function Library:_buildArrayList()
+	self.ArrayList = box(self.Gui, {
+		Name = "ArrayList",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -16, 0, 60),
+		Size = UDim2.fromOffset(WIDTH, HEADER_H),
+		Visible = false,
+		ZIndex = 0,
+	})
+
+	local header = box(self.ArrayList, { Size = UDim2.new(1, 0, 0, HEADER_H) })
+	glass(header, "header")
+	heading(header, "Activos")
+
+	self.ArrayBody = box(self.ArrayList, {
+		Position = UDim2.fromOffset(0, HEADER_H + 8),
+		Size = UDim2.new(1, 0, 0, 0),
+	})
+	glass(self.ArrayBody, "body")
+
+	self.ArrayClip = box(self.ArrayBody, {
+		Size = UDim2.new(1, 0, 1, 0),
+		ClipsDescendants = true,
+	})
+	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, self.ArrayClip)
+	create("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) }, self.ArrayClip)
+end
+
+function Library:_resizeArray()
+	local count = 0
+	for _, module in ipairs(self.Modules) do
+		if module.Enabled then
+			count += 1
+		end
+	end
+	self.ArrayList.Visible = count > 0
+	tween(self.ArrayBody, 0.25, { Size = UDim2.new(1, 0, 0, count > 0 and count * ENTRY_H + 8 or 0) })
+end
+
 function Library:_lockMouse(open)
 	if open then
 		self.OldBehavior = UserInputService.MouseBehavior
 		self.OldIcon = UserInputService.MouseIconEnabled
-		-- Se fuerza cada frame, después de la cámara y de los scripts del juego
 		local function unlock()
 			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 			UserInputService.MouseIconEnabled = true
 		end
 		RunService:BindToRenderStep(MOUSE_BIND, Enum.RenderPriority.Last.Value + 1, unlock)
-		-- por si el juego bloquea el mouse desde RenderStepped
 		self.MouseConnection = RunService.RenderStepped:Connect(unlock)
 	elseif self.OldBehavior then
 		RunService:UnbindFromRenderStep(MOUSE_BIND)
@@ -323,7 +391,6 @@ function Library:SetOpen(open)
 	end
 	self:_applyFade(self.Fades, open, 0.3)
 
-	-- Entrada en cascada
 	for i, panel in ipairs(self.Panels) do
 		task.delay((i - 1) * 0.04, function()
 			if generation ~= self.Generation then
@@ -351,36 +418,35 @@ function Library:SetOpen(open)
 end
 
 function Library:Notify(title, text, duration)
-	local holder = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 52),
-		BackgroundTransparency = 1,
-	}, self.Notifications)
-	local card = create("Frame", {
+	local height = HEADER_H + 8 + NOTIFY_BODY_H
+	local holder = box(self.Notifications, { Size = UDim2.new(1, 0, 0, height) })
+	local card = box(holder, {
 		Size = UDim2.new(1, 0, 1, 0),
-		Position = UDim2.new(1.2, 0, 0, 0),
-		BackgroundColor3 = THEME.Fallback,
-		BackgroundTransparency = 0.2,
-		BorderSizePixel = 0,
-	}, holder)
-	corners(card, 8, 8)
-	label(card, {
-		Text = title,
-		Size = UDim2.new(1, -20, 0, 24),
-		Position = UDim2.fromOffset(10, 3),
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = THEME.Accent,
+		Position = UDim2.new(1.3, 0, 0, 0),
 	})
-	label(card, {
+
+	local header = box(card, { Size = UDim2.new(1, 0, 0, HEADER_H) })
+	glass(header, "header")
+	heading(header, title)
+
+	local body = box(card, {
+		Position = UDim2.fromOffset(0, HEADER_H + 8),
+		Size = UDim2.new(1, 0, 0, NOTIFY_BODY_H),
+	})
+	glass(body, "body")
+	local message = label(body, {
 		Text = text,
-		Size = UDim2.new(1, -20, 0, 20),
-		Position = UDim2.fromOffset(10, 26),
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextSize = 15,
+		Position = UDim2.fromOffset(8, 5),
+		Size = UDim2.new(1, -16, 1, -10),
+		TextScaled = true,
+		TextWrapped = true,
 	})
-	tween(card, 0.35, { Position = UDim2.new(0, 0, 0, 0) })
+	create("UITextSizeConstraint", { MaxTextSize = 18 }, message)
+
+	tween(card, 0.45, { Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Back)
 	task.delay(duration or 3, function()
 		if holder.Parent then
-			tween(card, 0.3, { Position = UDim2.new(1.2, 0, 0, 0) })
+			tween(card, 0.3, { Position = UDim2.new(1.3, 0, 0, 0) })
 			task.wait(0.3)
 			holder:Destroy()
 		end
@@ -409,9 +475,6 @@ function Library:Destroy()
 	self.Gui:Destroy()
 end
 
-----------------------------------------------------------------------
--- Acomodo automático
-----------------------------------------------------------------------
 function Library:_screen()
 	local size = self.Gui.AbsoluteSize
 	if size.X <= 0 or size.Y <= 0 then
@@ -420,14 +483,14 @@ function Library:_screen()
 	return size
 end
 
--- Llena la fila de izquierda a derecha; el que no cabe baja a la
--- siguiente fila, y así sucesivamente
 function Library:_arrange()
 	local screen = self:_screen()
 	local scale = math.clamp(screen.Y / 900, 0.65, 1)
-	local margin, top, gap = 24, 70, 22 * scale
+	local top, gap = 60, 22 * scale
 	local width = WIDTH * scale
-	local count = math.max(1, math.floor((screen.X - margin * 2 + gap) / (width + gap)))
+	local count = math.max(1, math.floor((screen.X - 48 + gap) / (width + gap)))
+	local used = math.max(1, math.min(count, #self.Panels))
+	local left = (screen.X - (used * width + (used - 1) * gap)) / 2
 
 	local columns = {}
 	for i = 1, count do
@@ -438,9 +501,8 @@ function Library:_arrange()
 	for index, panel in ipairs(self.Panels) do
 		panel.BaseScale = scale
 		if not panel.Manual then
-			-- columna fija según el orden: al abrir ajustes no saltan de lado
 			local column = (index - 1) % count + 1
-			local x = margin + (column - 1) * (width + gap)
+			local x = left + (column - 1) * (width + gap)
 			local y = columns[column]
 			panel.Slot = Vector2.new(x, y)
 			columns[column] = y + panel.Height * scale + gap
@@ -448,12 +510,11 @@ function Library:_arrange()
 		end
 	end
 
-	-- Si hay más paneles que alto de pantalla, se recorren con la rueda
 	self.Scroll = math.clamp(self.Scroll, 0, math.max(0, bottom - screen.Y))
 
 	for _, panel in ipairs(self.Panels) do
 		local x, y
-		if panel.Manual then -- movido a mano: solo se evita que se salga
+		if panel.Manual then
 			x = math.clamp(panel.Home.X.Offset, 0, math.max(0, screen.X - width))
 			y = math.clamp(panel.Home.Y.Offset, 0, math.max(0, screen.Y - HEADER_H * scale))
 		else
@@ -471,9 +532,6 @@ function Library:_arrange()
 	end
 end
 
-----------------------------------------------------------------------
--- Paneles
-----------------------------------------------------------------------
 function Library:Panel(name)
 	local panel = setmetatable({
 		Library = self,
@@ -486,52 +544,30 @@ function Library:Panel(name)
 		Home = UDim2.fromOffset(0, 0),
 	}, Panel)
 
-	panel.Frame = create("Frame", {
+	panel.Frame = box(self.Root, {
 		Name = name,
 		Size = UDim2.fromOffset(WIDTH, HEADER_H + 8),
-		BackgroundTransparency = 1,
-	}, self.Root)
+	})
 	panel.Scale = create("UIScale", {}, panel.Frame)
 
-	local function glass(frame, top, bottom)
-		corners(frame, top, bottom)
-		local b = blur(frame)
-		if b then
-			self:_fade(panel.Fades, b, "Transparency")
-		else
-			frame.BackgroundColor3 = THEME.Fallback
-			frame.BackgroundTransparency = 0.2
-			self:_fade(panel.Fades, frame, "BackgroundTransparency")
-		end
-		self:_fade(panel.Fades, shadow(frame, 20, Color3.new(0, 0, 0), 0.5), "Transparency")
-	end
-
 	local header = button(panel.Frame, { Name = "Header", Size = UDim2.new(1, 0, 0, HEADER_H) })
-	glass(header, 14, 6)
-	local title = label(header, {
-		Text = name,
-		FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Italic),
-		TextSize = 20,
-	})
+	self:_fadeParts(panel.Fades, glass(header, "header"))
+	local title, titleGlow = heading(header, name)
 	self:_fade(panel.Fades, title, "TextTransparency")
+	self:_fade(panel.Fades, titleGlow, "Transparency")
 
-	panel.Body = create("Frame", {
+	panel.Body = box(panel.Frame, {
 		Name = "Body",
 		Position = UDim2.fromOffset(0, HEADER_H + 8),
 		Size = UDim2.new(1, 0, 0, 0),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-	}, panel.Frame)
-	glass(panel.Body, 6, 14)
-	self:_fade(panel.Fades, shadow(panel.Body, 120, Color3.new(1, 1, 1), 0.9), "Transparency")
+	})
+	self:_fadeParts(panel.Fades, glass(panel.Body, "body"))
 
-	panel.Clip = create("Frame", {
+	panel.Clip = box(panel.Body, {
 		Size = UDim2.new(1, 0, 1, 0),
-		BackgroundTransparency = 1,
 		ClipsDescendants = true,
-	}, panel.Body)
+	})
 	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, GAP) }, panel.Clip)
-	create("UIPadding", { PaddingTop = UDim.new(0, PAD), PaddingBottom = UDim.new(0, PAD) }, panel.Clip)
 
 	header.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -562,7 +598,7 @@ end
 function Panel:_layout()
 	local height = 0
 	if not self.Collapsed and #self.Modules > 0 then
-		height = PAD * 2 + GAP * (#self.Modules - 1)
+		height = GAP * (#self.Modules - 1)
 		for _, m in ipairs(self.Modules) do
 			height += MODULE_H + (m.Expanded and m.SettingsHeight or 0)
 		end
@@ -573,9 +609,6 @@ function Panel:_layout()
 	self.Library:_arrange()
 end
 
-----------------------------------------------------------------------
--- Módulos
-----------------------------------------------------------------------
 function Panel:Module(options)
 	local library = self.Library
 	local module = setmetatable({
@@ -589,36 +622,37 @@ function Panel:Module(options)
 		Key = options.Key,
 	}, Module)
 
-	module.Holder = create("Frame", {
+	module.Holder = box(self.Clip, {
 		Size = UDim2.new(1, 0, 0, MODULE_H),
-		BackgroundTransparency = 1,
 		ClipsDescendants = true,
 		LayoutOrder = #self.Modules + 1,
-	}, self.Clip)
+	})
 
 	local main = button(module.Holder, { Size = UDim2.new(1, 0, 0, MODULE_H) })
-	module.Title = label(main, { Text = module.Name, TextWrapped = true })
+	module.Title = label(main, {
+		Text = module.Name,
+		TextWrapped = true,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+	})
 	library:_fade(self.Fades, module.Title, "TextTransparency")
 	local press = create("UIScale", {}, module.Title)
 
-	module.Settings = create("Frame", {
+	module.Settings = box(module.Holder, {
 		Position = UDim2.fromOffset(0, MODULE_H),
 		Size = UDim2.new(1, 0, 0, 0),
-		BackgroundTransparency = 1,
-	}, module.Holder)
+	})
 	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, module.Settings)
 
 	main.MouseEnter:Connect(function()
-		tween(main, 0.2, { BackgroundTransparency = 0.9 })
-		tween(press, 0.2, { Scale = 1.08 })
+		tween(press, 0.2, { Scale = 1.1 })
 	end)
 	main.MouseLeave:Connect(function()
-		tween(main, 0.2, { BackgroundTransparency = 1 })
 		tween(press, 0.2, { Scale = 1 })
 	end)
 	main.MouseButton1Click:Connect(function()
 		press.Scale = 0.85
-		tween(press, 0.3, { Scale = 1.08 }, Enum.EasingStyle.Back)
+		tween(press, 0.3, { Scale = 1.1 }, Enum.EasingStyle.Back)
 		module:Set(not module.Enabled)
 	end)
 	main.MouseButton2Click:Connect(function()
@@ -632,13 +666,12 @@ function Panel:Module(options)
 	table.insert(self.Modules, module)
 	table.insert(library.Modules, module)
 
-	-- Todos los módulos traen su fila de tecla
 	local keyRow = module:_row(24)
 	keyRow.LayoutOrder = 1000
 	module.KeyButton = module:_textButton(keyRow)
 	module.KeyButton.MouseButton1Click:Connect(function()
 		library.Listening = module
-		module.KeyButton.Text = "Presiona una tecla..."
+		module.KeyButton.Text = "Pulsa tecla..."
 	end)
 	module:_refreshKey()
 
@@ -651,34 +684,34 @@ function Module:Set(state)
 		return
 	end
 	self.Enabled = state
-	-- Como pedía tu nota: cambia el color del título de blanco a verde
 	tween(self.Title, 0.25, { TextColor3 = state and THEME.Accent or THEME.Text })
 	self:_arrayEntry(state)
 	run(self.Callback, state)
 end
 
 function Module:_arrayEntry(state)
+	local library = self.Library
 	if state then
-		local holder = create("Frame", {
-			Size = UDim2.new(1, 0, 0, 22),
-			BackgroundTransparency = 1,
-			LayoutOrder = -#self.Name, -- los nombres largos arriba
-		}, self.Library.ArrayList)
+		local holder = box(library.ArrayClip, {
+			Size = UDim2.new(1, 0, 0, ENTRY_H),
+			LayoutOrder = -#self.Name,
+		})
 		local text = label(holder, {
 			Text = self.Name,
 			Position = UDim2.new(1, 0, 0, 0),
-			TextXAlignment = Enum.TextXAlignment.Right,
 			TextColor3 = THEME.Accent,
-			TextStrokeTransparency = 0.6,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 		})
 		tween(text, 0.35, { Position = UDim2.new(0, 0, 0, 0) })
 		self.Entry = holder
+		library:_resizeArray()
 	elseif self.Entry then
 		local holder = self.Entry
 		self.Entry = nil
 		tween(holder:FindFirstChildOfClass("TextLabel"), 0.25, { Position = UDim2.new(1, 0, 0, 0) })
 		task.delay(0.25, function()
 			holder:Destroy()
+			library:_resizeArray()
 		end)
 	end
 end
@@ -693,11 +726,10 @@ function Module:_refreshKey()
 end
 
 function Module:_row(height)
-	local row = create("Frame", {
+	local row = box(self.Settings, {
 		Size = UDim2.new(1, 0, 0, height),
-		BackgroundTransparency = 1,
 		LayoutOrder = #self.Settings:GetChildren(),
-	}, self.Settings)
+	})
 	self.SettingsHeight += height
 	self.Settings.Size = UDim2.new(1, 0, 0, self.SettingsHeight)
 	if self.Expanded then
@@ -713,6 +745,7 @@ function Module:_textButton(row)
 		Font = Enum.Font.SourceSans,
 		TextColor3 = THEME.SubText,
 		TextSize = 15,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
 	self.Library:_fade(self.Panel.Fades, b, "TextTransparency")
 	return b
@@ -765,19 +798,21 @@ function Module:Slider(options)
 	local value = math.clamp(options.Default or min, min, max)
 	local row = self:_row(36)
 	local text = label(row, {
-		Size = UDim2.new(1, -20, 0, 20),
-		Position = UDim2.fromOffset(10, 0),
+		Size = UDim2.new(1, -12, 0, 20),
+		Position = UDim2.fromOffset(6, 0),
 		Font = Enum.Font.SourceSans,
 		TextColor3 = THEME.SubText,
 		TextSize = 15,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
 	local bar = button(row, {
-		Size = UDim2.new(1, -24, 0, 6),
-		Position = UDim2.fromOffset(12, 23),
+		Size = UDim2.new(1, -20, 0, 6),
+		Position = UDim2.fromOffset(10, 23),
+		BackgroundColor3 = THEME.Text,
 		BackgroundTransparency = 0.8,
 	})
 	corners(bar, 3, 3)
-	local fill = create("Frame", { BackgroundColor3 = THEME.Accent, BorderSizePixel = 0 }, bar)
+	local fill = box(bar, { BackgroundColor3 = THEME.Accent, BackgroundTransparency = 0 })
 	corners(fill, 3, 3)
 
 	local fades = self.Panel.Fades
