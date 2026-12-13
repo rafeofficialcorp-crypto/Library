@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -133,6 +134,31 @@ local function blur(parent, transparency)
 	return ok and result or nil
 end
 
+local function defaultStorage(file)
+	if type(writefile) ~= "function" or type(readfile) ~= "function" then
+		return nil
+	end
+	return {
+		Load = function()
+			local ok, text = pcall(readfile, file)
+			return ok and text or nil
+		end,
+		Save = function(text)
+			writefile(file, text)
+		end,
+	}
+end
+
+local function toKey(name)
+	if type(name) ~= "string" or name == "" then
+		return nil
+	end
+	local ok, key = pcall(function()
+		return Enum.KeyCode[name]
+	end)
+	return ok and key or nil
+end
+
 local Library = {}
 Library.__index = Library
 local Panel = {}
@@ -168,6 +194,10 @@ function Library.new(options)
 		Generation = 0,
 		Scroll = 0,
 	}, Library)
+
+	self.Storage = options.Storage
+		or defaultStorage(options.ConfigFile or ("MythosLib_" .. tostring(game.PlaceId) .. ".json"))
+	self:_readStore()
 
 	local parent = LocalPlayer:WaitForChild("PlayerGui")
 	local old = parent:FindFirstChild("MythosLib")
@@ -544,6 +574,154 @@ function Library:Destroy()
 	self.Gui:Destroy()
 end
 
+function Library:_readStore()
+	self.Store = { auto = "", configs = {} }
+	if self.Storage then
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(self.Storage.Load())
+		end)
+		if ok and type(data) == "table" and type(data.configs) == "table" then
+			self.Store.configs = data.configs
+			self.Store.auto = type(data.auto) == "string" and data.auto or ""
+		end
+	end
+
+	local auto = self.Store.configs[self.Store.auto]
+	if auto then
+		self.Selected = self.Store.auto
+		self.Loaded = auto
+		self:_applyMenuKey(auto)
+	else
+		self.Selected = self:ConfigNames()[1]
+	end
+end
+
+function Library:_persist()
+	if not self.Storage then
+		return false
+	end
+	local ok = pcall(function()
+		self.Storage.Save(HttpService:JSONEncode(self.Store))
+	end)
+	return ok
+end
+
+function Library:ConfigNames()
+	local names = {}
+	for name in pairs(self.Store.configs) do
+		table.insert(names, name)
+	end
+	table.sort(names)
+	return names
+end
+
+function Library:_snapshot()
+	local data = { menuKey = self.ToggleKey.Name, modules = {}, panels = {} }
+	for _, panel in ipairs(self.Panels) do
+		data.panels[panel.Name] = {
+			collapsed = panel.Collapsed,
+			manual = panel.Manual,
+			x = panel.Home.X.Offset,
+			y = panel.Home.Y.Offset,
+		}
+		for _, module in ipairs(panel.Modules) do
+			if not module.NoSave then
+				local values = {}
+				for name, value in pairs(module.Values) do
+					values[name] = value.Get()
+				end
+				data.modules[module.Id] = {
+					enabled = module.Enabled,
+					key = module.Key and module.Key.Name or "",
+					values = values,
+				}
+			end
+		end
+	end
+	return data
+end
+
+function Library:_saved(module)
+	if module.NoSave or not self.Loaded or not self.Loaded.modules then
+		return nil
+	end
+	return self.Loaded.modules[module.Id]
+end
+
+function Library:_applyMenuKey(data)
+	local key = toKey(data.menuKey)
+	if key then
+		self.ToggleKey = key
+	end
+	if self.MenuKeyButton then
+		self.MenuKeyButton.Text = "Tecla: " .. self.ToggleKey.Name
+	end
+end
+
+function Library:_restoreModule(module)
+	local saved = self:_saved(module)
+	if not saved then
+		return
+	end
+	module:SetKey(toKey(saved.key))
+	if not module.Static then
+		module:Set(saved.enabled == true)
+	end
+end
+
+function Library:_restorePanel(panel)
+	local saved = self.Loaded and self.Loaded.panels and self.Loaded.panels[panel.Name]
+	if not saved then
+		return
+	end
+	panel.Collapsed = saved.collapsed == true
+	panel.Manual = saved.manual == true
+	if panel.Manual then
+		panel.Home = UDim2.fromOffset(tonumber(saved.x) or 0, tonumber(saved.y) or 0)
+	end
+	panel:_layout()
+end
+
+function Library:SaveConfig(name)
+	self.Store.configs[name] = self:_snapshot()
+	self.Selected = name
+	return self:_persist()
+end
+
+function Library:LoadConfig(name)
+	local data = self.Store.configs[name]
+	if not data then
+		return false
+	end
+	self.Loaded = data
+	self.Selected = name
+	self:_applyMenuKey(data)
+	for _, module in ipairs(self.Modules) do
+		local saved = self:_saved(module)
+		if saved then
+			for key, value in pairs(module.Values) do
+				if saved.values and saved.values[key] ~= nil then
+					value.Set(saved.values[key])
+				end
+			end
+			self:_restoreModule(module)
+		end
+	end
+	for _, panel in ipairs(self.Panels) do
+		self:_restorePanel(panel)
+	end
+	return true
+end
+
+function Library:DeleteConfig(name)
+	self.Store.configs[name] = nil
+	if self.Store.auto == name then
+		self.Store.auto = ""
+	end
+	self.Selected = self:ConfigNames()[1]
+	return self:_persist()
+end
+
 function Library:_screen()
 	local size = self.Gui.AbsoluteSize
 	if size.X <= 0 or size.Y <= 0 then
@@ -604,6 +782,7 @@ end
 function Library:Panel(name)
 	local panel = setmetatable({
 		Library = self,
+		Name = name,
 		Modules = {},
 		Fades = {},
 		Collapsed = false,
@@ -663,6 +842,7 @@ function Library:Panel(name)
 	end
 	table.insert(self.Panels, index, panel)
 	panel:_layout()
+	self:_restorePanel(panel)
 	return panel
 end
 
@@ -786,7 +966,79 @@ function Library:_buildSettings()
 		end,
 	})
 
-	local menu = panel:Module({ Name = "Menu", Static = true, Internal = true })
+	local configs = panel:Module({ Name = "Configs", Static = true, Internal = true, NoSave = true })
+	local nameBox = configs:_textBox("Nombre")
+	local selectButton, autoButton
+	local function refresh()
+		local selected = self.Selected
+		selectButton.Text = "Config: " .. (selected or "ninguna")
+		autoButton.Text = "Auto cargar: " .. ((selected and self.Store.auto == selected) and "si" or "no")
+	end
+	local function step(amount)
+		local names = self:ConfigNames()
+		if #names > 0 then
+			local index = table.find(names, self.Selected) or 1
+			self.Selected = names[(index - 1 + amount) % #names + 1]
+		end
+		refresh()
+	end
+	selectButton = configs:Button({
+		Name = "",
+		Callback = function()
+			step(1)
+		end,
+	})
+	selectButton.MouseButton2Click:Connect(function()
+		step(-1)
+	end)
+	configs:Button({
+		Name = "Guardar",
+		Callback = function()
+			local name = string.sub(string.match(nameBox.Text, "^%s*(.-)%s*$"), 1, 20)
+			if name == "" then
+				name = self.Selected or "default"
+			end
+			local stored = self:SaveConfig(name)
+			nameBox.Text = ""
+			refresh()
+			self:Notify("Config", stored and (name .. " guardada") or (name .. ": solo esta sesion"))
+		end,
+	})
+	configs:Button({
+		Name = "Cargar",
+		Callback = function()
+			local name = self.Selected
+			if name and self:LoadConfig(name) then
+				self:Notify("Config", name .. " cargada")
+			end
+			refresh()
+		end,
+	})
+	configs:Button({
+		Name = "Borrar",
+		Callback = function()
+			local name = self.Selected
+			if name then
+				self:DeleteConfig(name)
+				self:Notify("Config", name .. " borrada")
+			end
+			refresh()
+		end,
+	})
+	autoButton = configs:Button({
+		Name = "",
+		Callback = function()
+			local selected = self.Selected
+			if selected then
+				self.Store.auto = self.Store.auto == selected and "" or selected
+				self:_persist()
+			end
+			refresh()
+		end,
+	})
+	refresh()
+
+	local menu = panel:Module({ Name = "Menu", Static = true, Internal = true, NoSave = true })
 	local keyButton
 	keyButton = menu:Button({
 		Name = "Tecla: " .. self.ToggleKey.Name,
@@ -801,6 +1053,7 @@ function Library:_buildSettings()
 			end)
 		end,
 	})
+	self.MenuKeyButton = keyButton
 	menu:Button({
 		Name = "Cerrar GUI",
 		Callback = function()
@@ -835,6 +1088,9 @@ function Panel:Module(options)
 		Callback = options.Callback,
 		Static = options.Static == true,
 		Internal = options.Internal == true,
+		NoSave = options.NoSave == true,
+		Id = self.Name .. "/" .. (options.Name or "Modulo"),
+		Values = {},
 		Enabled = false,
 		Expanded = false,
 		SettingsHeight = 0,
@@ -916,7 +1172,42 @@ function Panel:Module(options)
 	end
 
 	self:_layout()
+	if library:_saved(module) then
+		task.defer(function()
+			library:_restoreModule(module)
+		end)
+	end
 	return module
+end
+
+function Module:_register(name, get, set)
+	self.Values[name] = { Get = get, Set = set }
+	local saved = self.Library:_saved(self)
+	if saved and saved.values and saved.values[name] ~= nil then
+		set(saved.values[name])
+	end
+end
+
+function Module:_textBox(placeholder)
+	local input = create("TextBox", {
+		Size = UDim2.new(1, -16, 1, -4),
+		Position = UDim2.fromOffset(8, 2),
+		BackgroundColor3 = THEME.Text,
+		BackgroundTransparency = 0.85,
+		BorderSizePixel = 0,
+		ClearTextOnFocus = false,
+		ClipsDescendants = true,
+		Font = Enum.Font.SourceSans,
+		PlaceholderText = placeholder,
+		PlaceholderColor3 = THEME.SubText,
+		Text = "",
+		TextColor3 = THEME.Text,
+		TextSize = 15,
+	}, self:_row(24))
+	corners(input, 4, 4)
+	self.Library:_fade(self.Panel.Fades, input, "TextTransparency")
+	self.Library:_fade(self.Panel.Fades, input, "BackgroundTransparency")
+	return input
 end
 
 function Module:_expand()
@@ -1026,16 +1317,24 @@ function Module:Toggle(options)
 		b.Text = options.Name .. (value and ": si" or ": no")
 		tween(b, 0.2, { TextColor3 = value and library.Style.Accent or THEME.SubText })
 	end
+	local function get()
+		return value
+	end
+	local function set(new)
+		new = new == true
+		if new ~= value then
+			value = new
+			refresh()
+			run(options.Callback, value)
+		end
+	end
 	b.MouseButton1Click:Connect(function()
-		value = not value
-		refresh()
-		run(options.Callback, value)
+		set(not value)
 	end)
 	table.insert(library.Refreshers, refresh)
 	refresh()
-	return function()
-		return value
-	end
+	self:_register(options.Name, get, set)
+	return get
 end
 
 function Module:Dropdown(options)
@@ -1045,10 +1344,19 @@ function Module:Dropdown(options)
 	local function refresh()
 		b.Text = options.Name .. ": " .. tostring(list[index])
 	end
+	local function get()
+		return list[index]
+	end
+	local function set(item)
+		local found = table.find(list, item)
+		if found and found ~= index then
+			index = found
+			refresh()
+			run(options.Callback, list[index])
+		end
+	end
 	local function move(step)
-		index = (index - 1 + step) % #list + 1
-		refresh()
-		run(options.Callback, list[index])
+		set(list[(index - 1 + step) % #list + 1])
 	end
 	b.MouseButton1Click:Connect(function()
 		move(1)
@@ -1057,9 +1365,8 @@ function Module:Dropdown(options)
 		move(-1)
 	end)
 	refresh()
-	return function()
-		return list[index]
-	end
+	self:_register(options.Name, get, set)
+	return get
 end
 
 function Module:Slider(options)
@@ -1098,15 +1405,24 @@ function Module:Slider(options)
 		local alpha = max > min and (value - min) / (max - min) or 0
 		tween(fill, 0.1, { Size = UDim2.new(alpha, 0, 1, 0) })
 	end
-	local function update(position)
-		local alpha = math.clamp((position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
-		local raw = min + math.floor((max - min) * alpha / step + 0.5) * step
-		local new = math.clamp(math.floor(raw * 1000 + 0.5) / 1000, min, max)
+	local function get()
+		return value
+	end
+	local function set(new)
+		if type(new) ~= "number" then
+			return
+		end
+		new = math.clamp(new, min, max)
 		if new ~= value then
 			value = new
 			refresh()
 			run(options.Callback, value)
 		end
+	end
+	local function update(position)
+		local alpha = math.clamp((position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+		local raw = min + math.floor((max - min) * alpha / step + 0.5) * step
+		set(math.clamp(math.floor(raw * 1000 + 0.5) / 1000, min, max))
 	end
 	bar.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1116,9 +1432,8 @@ function Module:Slider(options)
 		end
 	end)
 	refresh()
-	return function()
-		return value
-	end
+	self:_register(options.Name, get, set)
+	return get
 end
 
 return Library
