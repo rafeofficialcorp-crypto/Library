@@ -9,7 +9,16 @@ local THEME = {
 	Text = Color3.fromRGB(255, 255, 255),
 	SubText = Color3.fromRGB(190, 190, 195),
 	Accent = Color3.fromRGB(87, 255, 61),
-	Fallback = Color3.fromRGB(18, 18, 22),
+	Background = Color3.fromRGB(0, 0, 0),
+}
+
+local ACCENTS = {
+	Verde = THEME.Accent,
+	Rojo = Color3.fromRGB(255, 70, 70),
+	Azul = Color3.fromRGB(70, 160, 255),
+	Morado = Color3.fromRGB(175, 100, 255),
+	Rosa = Color3.fromRGB(255, 105, 190),
+	Amarillo = Color3.fromRGB(255, 215, 60),
 }
 
 local FONT_FILE = "rbxasset://fonts/families/SourceSansPro.json"
@@ -124,51 +133,6 @@ local function blur(parent, transparency)
 	return ok and result or nil
 end
 
-local function glass(frame, kind)
-	local isHeader = kind == "header"
-	corners(frame, isHeader and 14 or 6, isHeader and 6 or 14)
-
-	local parts = {}
-	local b = blur(frame, isHeader and 0 or 0.11)
-	if b then
-		table.insert(parts, { b, "Transparency" })
-	else
-		frame.BackgroundColor3 = THEME.Fallback
-		frame.BackgroundTransparency = 0.2
-		table.insert(parts, { frame, "BackgroundTransparency" })
-	end
-
-	local dark = shadow(frame, 20, Color3.new(0, 0, 0), 0.5)
-	if dark then
-		table.insert(parts, { dark, "Transparency" })
-	end
-
-	if not isHeader then
-		local glow = shadow(frame, 120, Color3.new(1, 1, 1), 0.9)
-		if glow then
-			table.insert(parts, { glow, "Transparency" })
-		end
-	end
-
-	return parts
-end
-
-local function heading(parent, text)
-	local title = label(parent, {
-		Text = text,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.new(1, 0, 0, 32),
-		FontFace = Font.new(FONT_FILE, Enum.FontWeight.Bold, Enum.FontStyle.Italic),
-		TextScaled = true,
-		TextSize = 20,
-		TextWrapped = true,
-	})
-	create("UITextSizeConstraint", { MaxTextSize = 20 }, title)
-	local glow = shadow(title, 90, Color3.new(1, 1, 1), 0.5)
-	return title, glow
-end
-
 local Library = {}
 Library.__index = Library
 local Panel = {}
@@ -186,6 +150,21 @@ function Library.new(options)
 		Modules = {},
 		Connections = {},
 		Fades = {},
+		Parts = {},
+		Refreshers = {},
+		Style = {
+			Transparency = 0.4,
+			Blur = true,
+			Shadows = true,
+			Accent = THEME.Accent,
+			Scale = 1,
+		},
+		ArrayEnabled = true,
+		ArrayTitle = true,
+		ArraySide = "Derecha",
+		NotifyEnabled = true,
+		NotifyToggles = false,
+		NotifyDuration = 3,
 		Generation = 0,
 		Scroll = 0,
 	}, Library)
@@ -206,13 +185,13 @@ function Library.new(options)
 
 	self.Root = box(self.Gui, {
 		Name = "Bg",
-		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundColor3 = THEME.Background,
 		BackgroundTransparency = 0.5,
 		Size = UDim2.new(1, 0, 1, 0),
 		Visible = false,
 	})
-	self:_fade(self.Fades, self.Root, "BackgroundTransparency")
-	self:_fade(self.Fades, shadow(self.Root, 35, Color3.new(0, 0, 0), 0.5), "Transparency")
+	self.Dim = self:_fade(self.Fades, self.Root, "BackgroundTransparency")
+	self:_part(shadow(self.Root, 35, THEME.Background, 0.5), "Transparency", "shadow", self.Fades)
 
 	self.Modal = button(self.Root, { Size = UDim2.new(0, 0, 0, 0), Modal = true })
 
@@ -239,14 +218,9 @@ function Library.new(options)
 		end
 
 		if self.Listening then
-			local module = self.Listening
+			local handler = self.Listening
 			self.Listening = nil
-			if input.KeyCode == self.ToggleKey then
-				module:_refreshKey()
-				self:SetOpen(false)
-			else
-				module:SetKey(input.KeyCode ~= Enum.KeyCode.Backspace and input.KeyCode or nil)
-			end
+			handler(input.KeyCode)
 		elseif input.KeyCode == self.ToggleKey then
 			self:SetOpen(not self.IsOpen)
 		elseif not processed then
@@ -282,6 +256,8 @@ function Library.new(options)
 		self:_cleanup()
 	end)
 
+	self:_buildSettings()
+
 	self:Notify(self.Title, "Presiona " .. self.ToggleKey.Name .. " para abrir", 4)
 	return self
 end
@@ -291,24 +267,93 @@ function Library:_connect(signal, fn)
 end
 
 function Library:_fade(list, inst, property)
-	if not inst then
-		return
-	end
-	table.insert(list, { inst, property, inst[property] })
+	local record = { inst, property, inst[property] }
+	table.insert(list, record)
 	if not self.IsOpen then
 		inst[property] = 1
 	end
-end
-
-function Library:_fadeParts(list, parts)
-	for _, part in ipairs(parts) do
-		self:_fade(list, part[1], part[2])
-	end
+	return record
 end
 
 function Library:_applyFade(list, visible, time)
 	for _, f in ipairs(list) do
 		tween(f[1], time, { [f[2]] = visible and f[3] or 1 })
+	end
+end
+
+function Library:_value(part)
+	local style = self.Style
+	if part.Kind == "back" then
+		return style.Transparency
+	elseif part.Kind == "blur" then
+		return style.Blur and part.Base or 1
+	end
+	return style.Shadows and part.Base or 1
+end
+
+function Library:_part(inst, property, kind, list)
+	if not inst then
+		return
+	end
+	local part = { Inst = inst, Property = property, Kind = kind, Base = inst[property] }
+	inst[property] = self:_value(part)
+	if list then
+		part.Record = self:_fade(list, inst, property)
+	end
+	table.insert(self.Parts, part)
+end
+
+function Library:_restyle()
+	for i = #self.Parts, 1, -1 do
+		local part = self.Parts[i]
+		if not part.Inst.Parent then
+			table.remove(self.Parts, i)
+		else
+			local value = self:_value(part)
+			if part.Record then
+				part.Record[3] = value
+			end
+			if not part.Record or self.IsOpen then
+				part.Inst[part.Property] = value
+			end
+		end
+	end
+end
+
+function Library:_glass(frame, kind, list)
+	local isHeader = kind == "header"
+	corners(frame, isHeader and 14 or 6, isHeader and 6 or 14)
+	frame.BackgroundColor3 = THEME.Background
+	self:_part(frame, "BackgroundTransparency", "back", list)
+	self:_part(blur(frame, isHeader and 0 or 0.11), "Transparency", "blur", list)
+	self:_part(shadow(frame, 20, THEME.Background, 0.5), "Transparency", "shadow", list)
+	if not isHeader then
+		self:_part(shadow(frame, 120, THEME.Text, 0.9), "Transparency", "shadow", list)
+	end
+end
+
+function Library:_heading(parent, text, list)
+	local title = label(parent, {
+		Text = text,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.new(1, 0, 0, 32),
+		FontFace = Font.new(FONT_FILE, Enum.FontWeight.Bold, Enum.FontStyle.Italic),
+		TextScaled = true,
+		TextSize = 20,
+		TextWrapped = true,
+	})
+	create("UITextSizeConstraint", { MaxTextSize = 20 }, title)
+	if list then
+		self:_fade(list, title, "TextTransparency")
+	end
+	self:_part(shadow(title, 90, THEME.Text, 0.5), "Transparency", "shadow", list)
+end
+
+function Library:SetAccent(color)
+	self.Style.Accent = color
+	for _, refresh in ipairs(self.Refreshers) do
+		refresh()
 	end
 end
 
@@ -322,33 +367,56 @@ function Library:_buildArrayList()
 		ZIndex = 0,
 	})
 
-	local header = box(self.ArrayList, { Size = UDim2.new(1, 0, 0, HEADER_H) })
-	glass(header, "header")
-	heading(header, "Activos")
+	self.ArrayHeader = box(self.ArrayList, { Size = UDim2.new(1, 0, 0, HEADER_H) })
+	self:_glass(self.ArrayHeader, "header")
+	self:_heading(self.ArrayHeader, "Activos")
 
 	self.ArrayBody = box(self.ArrayList, {
 		Position = UDim2.fromOffset(0, HEADER_H + 8),
 		Size = UDim2.new(1, 0, 0, 0),
 	})
-	glass(self.ArrayBody, "body")
+	self:_glass(self.ArrayBody, "body")
 
-	self.ArrayClip = box(self.ArrayBody, {
+	local clip = box(self.ArrayBody, {
 		Size = UDim2.new(1, 0, 1, 0),
 		ClipsDescendants = true,
 	})
-	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, self.ArrayClip)
-	create("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) }, self.ArrayClip)
+	self.ArrayClip = clip
+	self.ArrayLayout = create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, clip)
+	create("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) }, clip)
+end
+
+function Library:_placeArray()
+	local right = self.ArraySide == "Derecha"
+	self.ArrayList.AnchorPoint = Vector2.new(right and 1 or 0, 0)
+	self.ArrayList.Position = UDim2.new(right and 1 or 0, right and -16 or 16, 0, 60)
+	self.ArrayHeader.Visible = self.ArrayTitle
+	self.ArrayBody.Position = UDim2.fromOffset(0, self.ArrayTitle and HEADER_H + 8 or 0)
 end
 
 function Library:_resizeArray()
 	local count = 0
 	for _, module in ipairs(self.Modules) do
-		if module.Enabled then
+		if module.Enabled and not module.Internal then
 			count += 1
 		end
 	end
-	self.ArrayList.Visible = count > 0
+	self.ArrayList.Visible = self.ArrayEnabled and count > 0
 	tween(self.ArrayBody, 0.25, { Size = UDim2.new(1, 0, 0, count > 0 and count * ENTRY_H + 8 or 0) })
+end
+
+function Library:_listen(keyButton, handler)
+	self:_cancelListen()
+	keyButton.Text = "Pulsa tecla..."
+	self.Listening = handler
+end
+
+function Library:_cancelListen()
+	local handler = self.Listening
+	self.Listening = nil
+	if handler then
+		handler(nil)
+	end
 end
 
 function Library:_lockMouse(open)
@@ -384,10 +452,7 @@ function Library:SetOpen(open)
 		self.Root.Visible = true
 	else
 		self.Dragging = nil
-		self.Listening = nil
-		for _, module in ipairs(self.Modules) do
-			module:_refreshKey()
-		end
+		self:_cancelListen()
 	end
 	self:_applyFade(self.Fades, open, 0.3)
 
@@ -418,6 +483,9 @@ function Library:SetOpen(open)
 end
 
 function Library:Notify(title, text, duration)
+	if not self.NotifyEnabled then
+		return
+	end
 	local height = HEADER_H + 8 + NOTIFY_BODY_H
 	local holder = box(self.Notifications, { Size = UDim2.new(1, 0, 0, height) })
 	local card = box(holder, {
@@ -426,14 +494,14 @@ function Library:Notify(title, text, duration)
 	})
 
 	local header = box(card, { Size = UDim2.new(1, 0, 0, HEADER_H) })
-	glass(header, "header")
-	heading(header, title)
+	self:_glass(header, "header")
+	self:_heading(header, title)
 
 	local body = box(card, {
 		Position = UDim2.fromOffset(0, HEADER_H + 8),
 		Size = UDim2.new(1, 0, 0, NOTIFY_BODY_H),
 	})
-	glass(body, "body")
+	self:_glass(body, "body")
 	local message = label(body, {
 		Text = text,
 		Position = UDim2.fromOffset(8, 5),
@@ -444,11 +512,12 @@ function Library:Notify(title, text, duration)
 	create("UITextSizeConstraint", { MaxTextSize = 18 }, message)
 
 	tween(card, 0.45, { Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Back)
-	task.delay(duration or 3, function()
+	task.delay(duration or self.NotifyDuration, function()
 		if holder.Parent then
 			tween(card, 0.3, { Position = UDim2.new(1.3, 0, 0, 0) })
 			task.wait(0.3)
 			holder:Destroy()
+			self:_restyle()
 		end
 	end)
 end
@@ -459,7 +528,7 @@ function Library:_cleanup()
 	end
 	self.Dead = true
 	for _, module in ipairs(self.Modules) do
-		if module.Enabled then
+		if module.Enabled and not module.Internal then
 			module.Enabled = false
 			run(module.Callback, false)
 		end
@@ -485,7 +554,7 @@ end
 
 function Library:_arrange()
 	local screen = self:_screen()
-	local scale = math.clamp(screen.Y / 900, 0.65, 1)
+	local scale = math.clamp(screen.Y / 900, 0.65, 1) * self.Style.Scale
 	local top, gap = 60, 22 * scale
 	local width = WIDTH * scale
 	local count = math.max(1, math.floor((screen.X - 48 + gap) / (width + gap)))
@@ -551,17 +620,15 @@ function Library:Panel(name)
 	panel.Scale = create("UIScale", {}, panel.Frame)
 
 	local header = button(panel.Frame, { Name = "Header", Size = UDim2.new(1, 0, 0, HEADER_H) })
-	self:_fadeParts(panel.Fades, glass(header, "header"))
-	local title, titleGlow = heading(header, name)
-	self:_fade(panel.Fades, title, "TextTransparency")
-	self:_fade(panel.Fades, titleGlow, "Transparency")
+	self:_glass(header, "header", panel.Fades)
+	self:_heading(header, name, panel.Fades)
 
 	panel.Body = box(panel.Frame, {
 		Name = "Body",
 		Position = UDim2.fromOffset(0, HEADER_H + 8),
 		Size = UDim2.new(1, 0, 0, 0),
 	})
-	self:_fadeParts(panel.Fades, glass(panel.Body, "body"))
+	self:_glass(panel.Body, "body", panel.Fades)
 
 	panel.Clip = box(panel.Body, {
 		Size = UDim2.new(1, 0, 1, 0),
@@ -590,9 +657,159 @@ function Library:Panel(name)
 		panel:_layout()
 	end)
 
-	table.insert(self.Panels, panel)
+	local index = #self.Panels + 1
+	if self.SettingsPanel then
+		index -= 1
+	end
+	table.insert(self.Panels, index, panel)
 	panel:_layout()
 	return panel
+end
+
+function Library:_buildSettings()
+	local panel = self:Panel("Ajustes")
+	self.SettingsPanel = panel
+
+	local look = panel:Module({ Name = "Apariencia", Static = true, Internal = true })
+	look:Slider({
+		Name = "Transp",
+		Min = 0,
+		Max = 1,
+		Step = 0.05,
+		Default = self.Style.Transparency,
+		Callback = function(value)
+			self.Style.Transparency = value
+			self:_restyle()
+		end,
+	})
+	look:Slider({
+		Name = "Oscuro",
+		Min = 0,
+		Max = 1,
+		Step = 0.05,
+		Default = 0.5,
+		Callback = function(value)
+			local shown = 1 - value
+			self.Dim[3] = shown
+			if self.IsOpen then
+				self.Root.BackgroundTransparency = shown
+			end
+		end,
+	})
+	look:Toggle({
+		Name = "Blur",
+		Default = true,
+		Callback = function(value)
+			self.Style.Blur = value
+			self:_restyle()
+		end,
+	})
+	look:Toggle({
+		Name = "Sombras",
+		Default = true,
+		Callback = function(value)
+			self.Style.Shadows = value
+			self:_restyle()
+		end,
+	})
+	look:Dropdown({
+		Name = "Color",
+		Options = { "Verde", "Rojo", "Azul", "Morado", "Rosa", "Amarillo" },
+		Default = "Verde",
+		Callback = function(value)
+			self:SetAccent(ACCENTS[value])
+		end,
+	})
+	look:Dropdown({
+		Name = "Tamaño",
+		Options = { "80%", "90%", "100%", "115%", "130%" },
+		Default = "100%",
+		Callback = function(value)
+			self.Style.Scale = tonumber((value:gsub("%%", ""))) / 100
+			self:_arrange()
+		end,
+	})
+
+	local array = panel:Module({
+		Name = "ArrayList",
+		Internal = true,
+		Callback = function(enabled)
+			self.ArrayEnabled = enabled
+			self:_resizeArray()
+		end,
+	})
+	array:Dropdown({
+		Name = "Lado",
+		Options = { "Derecha", "Izquierda" },
+		Callback = function(value)
+			self.ArraySide = value
+			self:_placeArray()
+		end,
+	})
+	array:Toggle({
+		Name = "Titulo",
+		Default = true,
+		Callback = function(value)
+			self.ArrayTitle = value
+			self:_placeArray()
+		end,
+	})
+	array:Dropdown({
+		Name = "Orden",
+		Options = { "Largo", "A-Z" },
+		Callback = function(value)
+			self.ArrayLayout.SortOrder = value == "A-Z" and Enum.SortOrder.Name or Enum.SortOrder.LayoutOrder
+		end,
+	})
+
+	local notify = panel:Module({
+		Name = "Notificaciones",
+		Internal = true,
+		Callback = function(enabled)
+			self.NotifyEnabled = enabled
+		end,
+	})
+	notify:Slider({
+		Name = "Duracion",
+		Min = 1,
+		Max = 10,
+		Default = self.NotifyDuration,
+		Callback = function(value)
+			self.NotifyDuration = value
+		end,
+	})
+	notify:Toggle({
+		Name = "Avisos",
+		Default = false,
+		Callback = function(value)
+			self.NotifyToggles = value
+		end,
+	})
+
+	local menu = panel:Module({ Name = "Menu", Static = true, Internal = true })
+	local keyButton
+	keyButton = menu:Button({
+		Name = "Tecla: " .. self.ToggleKey.Name,
+		Callback = function()
+			self:_listen(keyButton, function(key)
+				if key == self.ToggleKey then
+					self:SetOpen(false)
+				elseif key and key ~= Enum.KeyCode.Backspace then
+					self.ToggleKey = key
+				end
+				keyButton.Text = "Tecla: " .. self.ToggleKey.Name
+			end)
+		end,
+	})
+	menu:Button({
+		Name = "Cerrar GUI",
+		Callback = function()
+			self:Destroy()
+		end,
+	})
+
+	array:Set(true)
+	notify:Set(true)
 end
 
 function Panel:_layout()
@@ -616,6 +833,8 @@ function Panel:Module(options)
 		Library = library,
 		Name = options.Name or "Modulo",
 		Callback = options.Callback,
+		Static = options.Static == true,
+		Internal = options.Internal == true,
 		Enabled = false,
 		Expanded = false,
 		SettingsHeight = 0,
@@ -653,53 +872,90 @@ function Panel:Module(options)
 	main.MouseButton1Click:Connect(function()
 		press.Scale = 0.85
 		tween(press, 0.3, { Scale = 1.1 }, Enum.EasingStyle.Back)
-		module:Set(not module.Enabled)
+		if module.Static then
+			module:_expand()
+		else
+			module:Set(not module.Enabled)
+		end
 	end)
 	main.MouseButton2Click:Connect(function()
-		module.Expanded = not module.Expanded
-		tween(module.Holder, 0.3, {
-			Size = UDim2.new(1, 0, 0, MODULE_H + (module.Expanded and module.SettingsHeight or 0)),
-		})
-		self:_layout()
+		module:_expand()
 	end)
 
 	table.insert(self.Modules, module)
 	table.insert(library.Modules, module)
 
-	local keyRow = module:_row(24)
-	keyRow.LayoutOrder = 1000
-	module.KeyButton = module:_textButton(keyRow)
-	module.KeyButton.MouseButton1Click:Connect(function()
-		library.Listening = module
-		module.KeyButton.Text = "Pulsa tecla..."
+	table.insert(library.Refreshers, function()
+		if module.Enabled then
+			module.Title.TextColor3 = library.Style.Accent
+			if module.Entry then
+				module.Entry:FindFirstChildOfClass("TextLabel").TextColor3 = library.Style.Accent
+			end
+		end
 	end)
-	module:_refreshKey()
+
+	if not module.Static then
+		local keyRow = module:_row(24)
+		keyRow.LayoutOrder = 1000
+		module.KeyButton = module:_textButton(keyRow)
+		module.KeyButton.MouseButton1Click:Connect(function()
+			library:_listen(module.KeyButton, function(key)
+				if key == library.ToggleKey then
+					module:_refreshKey()
+					library:SetOpen(false)
+				elseif key == Enum.KeyCode.Backspace then
+					module:SetKey(nil)
+				elseif key then
+					module:SetKey(key)
+				else
+					module:_refreshKey()
+				end
+			end)
+		end)
+		module:_refreshKey()
+	end
 
 	self:_layout()
 	return module
+end
+
+function Module:_expand()
+	self.Expanded = not self.Expanded
+	tween(self.Holder, 0.3, {
+		Size = UDim2.new(1, 0, 0, MODULE_H + (self.Expanded and self.SettingsHeight or 0)),
+	})
+	self.Panel:_layout()
 end
 
 function Module:Set(state)
 	if state == self.Enabled then
 		return
 	end
+	local library = self.Library
 	self.Enabled = state
-	tween(self.Title, 0.25, { TextColor3 = state and THEME.Accent or THEME.Text })
-	self:_arrayEntry(state)
+	tween(self.Title, 0.25, { TextColor3 = state and library.Style.Accent or THEME.Text })
+	if not self.Internal then
+		self:_arrayEntry(state)
+		if library.NotifyToggles then
+			library:Notify(self.Name, state and "Activado" or "Desactivado")
+		end
+	end
 	run(self.Callback, state)
 end
 
 function Module:_arrayEntry(state)
 	local library = self.Library
+	local side = library.ArraySide == "Derecha" and 1 or -1
 	if state then
 		local holder = box(library.ArrayClip, {
+			Name = self.Name,
 			Size = UDim2.new(1, 0, 0, ENTRY_H),
 			LayoutOrder = -#self.Name,
 		})
 		local text = label(holder, {
 			Text = self.Name,
-			Position = UDim2.new(1, 0, 0, 0),
-			TextColor3 = THEME.Accent,
+			Position = UDim2.new(side, 0, 0, 0),
+			TextColor3 = library.Style.Accent,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 		})
 		tween(text, 0.35, { Position = UDim2.new(0, 0, 0, 0) })
@@ -708,7 +964,7 @@ function Module:_arrayEntry(state)
 	elseif self.Entry then
 		local holder = self.Entry
 		self.Entry = nil
-		tween(holder:FindFirstChildOfClass("TextLabel"), 0.25, { Position = UDim2.new(1, 0, 0, 0) })
+		tween(holder:FindFirstChildOfClass("TextLabel"), 0.25, { Position = UDim2.new(side, 0, 0, 0) })
 		task.delay(0.25, function()
 			holder:Destroy()
 			library:_resizeArray()
@@ -722,7 +978,9 @@ function Module:SetKey(key)
 end
 
 function Module:_refreshKey()
-	self.KeyButton.Text = "Tecla: " .. (self.Key and self.Key.Name or "ninguna")
+	if self.KeyButton then
+		self.KeyButton.Text = "Tecla: " .. (self.Key and self.Key.Name or "ninguna")
+	end
 end
 
 function Module:_row(height)
@@ -751,18 +1009,29 @@ function Module:_textButton(row)
 	return b
 end
 
+function Module:Button(options)
+	local b = self:_textButton(self:_row(24))
+	b.Text = options.Name
+	b.MouseButton1Click:Connect(function()
+		run(options.Callback)
+	end)
+	return b
+end
+
 function Module:Toggle(options)
+	local library = self.Library
 	local value = options.Default == true
 	local b = self:_textButton(self:_row(24))
 	local function refresh()
 		b.Text = options.Name .. (value and ": si" or ": no")
-		tween(b, 0.2, { TextColor3 = value and THEME.Accent or THEME.SubText })
+		tween(b, 0.2, { TextColor3 = value and library.Style.Accent or THEME.SubText })
 	end
 	b.MouseButton1Click:Connect(function()
 		value = not value
 		refresh()
 		run(options.Callback, value)
 	end)
+	table.insert(library.Refreshers, refresh)
 	refresh()
 	return function()
 		return value
@@ -794,6 +1063,7 @@ function Module:Dropdown(options)
 end
 
 function Module:Slider(options)
+	local library = self.Library
 	local min, max, step = options.Min, options.Max, options.Step or 1
 	local value = math.clamp(options.Default or min, min, max)
 	local row = self:_row(36)
@@ -812,13 +1082,16 @@ function Module:Slider(options)
 		BackgroundTransparency = 0.8,
 	})
 	corners(bar, 3, 3)
-	local fill = box(bar, { BackgroundColor3 = THEME.Accent, BackgroundTransparency = 0 })
+	local fill = box(bar, { BackgroundColor3 = library.Style.Accent, BackgroundTransparency = 0 })
 	corners(fill, 3, 3)
 
 	local fades = self.Panel.Fades
-	self.Library:_fade(fades, text, "TextTransparency")
-	self.Library:_fade(fades, bar, "BackgroundTransparency")
-	self.Library:_fade(fades, fill, "BackgroundTransparency")
+	library:_fade(fades, text, "TextTransparency")
+	library:_fade(fades, bar, "BackgroundTransparency")
+	library:_fade(fades, fill, "BackgroundTransparency")
+	table.insert(library.Refreshers, function()
+		fill.BackgroundColor3 = library.Style.Accent
+	end)
 
 	local function refresh()
 		text.Text = options.Name .. ": " .. tostring(value)
@@ -838,7 +1111,7 @@ function Module:Slider(options)
 	bar.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
-			self.Library.Dragging = update
+			library.Dragging = update
 			update(input.Position)
 		end
 	end)
