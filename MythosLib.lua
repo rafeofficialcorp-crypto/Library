@@ -23,7 +23,7 @@ local ACCENTS = {
 }
 
 local FONT_FILE = "rbxasset://fonts/families/SourceSansPro.json"
-local WIDTH = 113
+local WIDTH = 170
 local HEADER_H = 40
 local MODULE_H = 47
 local GAP = 14
@@ -100,14 +100,117 @@ local function box(parent, props)
 	return create("Frame", base, parent)
 end
 
-local function corners(parent, top, bottom)
-	local c = create("UICorner", { CornerRadius = UDim.new(0, math.max(top, bottom)) }, parent)
+local THEMES = {
+	["Mythos"] = {
+		Color = Color3.fromRGB(0, 0, 0),
+		Transparency = 0.4,
+		Stroke = 1,
+		Header = { 14, 6 },
+		Body = { 6, 14 },
+		Blur = "Light",
+	},
+	["Liquid Glass"] = {
+		Color = Color3.fromRGB(235, 240, 255),
+		Transparency = 0.8,
+		Stroke = 0.25,
+		Header = { 20, 20 },
+		Body = { 22, 22 },
+		Blur = "Heavy",
+		Glass = true,
+	},
+	["Midnight"] = {
+		Color = Color3.fromRGB(14, 15, 24),
+		Transparency = 0.05,
+		Stroke = 0.85,
+		Header = { 8, 8 },
+		Body = { 8, 8 },
+		Blur = "Light",
+	},
+	["Neon"] = {
+		Color = Color3.fromRGB(8, 8, 14),
+		Transparency = 0.2,
+		Stroke = 0,
+		Header = { 3, 3 },
+		Body = { 3, 3 },
+		Blur = "Light",
+		AccentStroke = true,
+	},
+}
+
+local function setCorners(c, top, bottom)
+	c.CornerRadius = UDim.new(0, math.max(top, bottom))
 	pcall(function()
 		c.TopLeftRadius = UDim.new(0, top)
 		c.TopRightRadius = UDim.new(0, top)
 		c.BottomLeftRadius = UDim.new(0, bottom)
 		c.BottomRightRadius = UDim.new(0, bottom)
 	end)
+end
+
+local function corners(parent, top, bottom)
+	local c = create("UICorner", {}, parent)
+	setCorners(c, top, bottom)
+	return c
+end
+
+local function fit(object, max)
+	object.TextScaled = true
+	create("UITextSizeConstraint", { MaxTextSize = max, MinTextSize = 9 }, object)
+end
+
+local ACCENT_MARKS = {
+	["á"] = "a", ["é"] = "e", ["í"] = "i", ["ó"] = "o", ["ú"] = "u", ["ñ"] = "n",
+	["Á"] = "a", ["É"] = "e", ["Í"] = "i", ["Ó"] = "o", ["Ú"] = "u", ["Ñ"] = "n",
+}
+
+local function normalize(text)
+	text = tostring(text or "")
+	for mark, plain in pairs(ACCENT_MARKS) do
+		text = string.gsub(text, mark, plain)
+	end
+	return string.lower(text)
+end
+
+local function distance(a, b)
+	local previous = {}
+	for j = 0, #b do
+		previous[j] = j
+	end
+	for i = 1, #a do
+		local current = { [0] = i }
+		for j = 1, #b do
+			local cost = string.byte(a, i) == string.byte(b, j) and 0 or 1
+			current[j] = math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+		end
+		previous = current
+	end
+	return previous[#b]
+end
+
+local function matchScore(token, text)
+	if text == "" then
+		return 0
+	end
+	local at = string.find(text, token, 1, true)
+	if at then
+		return at == 1 and 100 or 70
+	end
+	if #token >= 4 then
+		for word in string.gmatch(text, "%w+") do
+			if distance(token, string.sub(word, 1, #token)) <= 1 or distance(token, word) <= 2 then
+				return 45
+			end
+		end
+	end
+	local position = 1
+	for i = 1, #token do
+		position = string.find(text, string.sub(token, i, i), position, true)
+		if not position then
+			return 0
+		end
+		position += 1
+	end
+	return #token >= 2 and 30 or 0
 end
 
 local function shadow(parent, radius, color, transparency)
@@ -177,8 +280,10 @@ function Library.new(options)
 		Connections = {},
 		Fades = {},
 		Parts = {},
+		Surfaces = {},
 		Refreshers = {},
 		Style = {
+			Layout = "Mythos",
 			Transparency = 0.4,
 			Blur = true,
 			Shadows = true,
@@ -299,6 +404,13 @@ function Library.new(options)
 		self:_cleanup()
 	end)
 
+	table.insert(self.Refreshers, function()
+		for _, surface in ipairs(self.Surfaces) do
+			self:_styleSurface(surface)
+		end
+	end)
+
+	self:_buildSearch()
 	self:_buildSettings()
 
 	self:Notify(self.Title, "Presiona " .. self.ToggleKey.Name .. " para abrir", 4)
@@ -330,6 +442,8 @@ function Library:_value(part)
 		return style.Transparency
 	elseif part.Kind == "blur" then
 		return style.Blur and part.Base or 1
+	elseif part.Kind == "stroke" then
+		return THEMES[style.Layout].Stroke
 	end
 	return style.Shadows and part.Base or 1
 end
@@ -347,6 +461,11 @@ function Library:_part(inst, property, kind, list)
 end
 
 function Library:_restyle()
+	for i = #self.Surfaces, 1, -1 do
+		if not self.Surfaces[i].Frame.Parent then
+			table.remove(self.Surfaces, i)
+		end
+	end
 	for i = #self.Parts, 1, -1 do
 		local part = self.Parts[i]
 		if not part.Inst.Parent then
@@ -365,14 +484,230 @@ end
 
 function Library:_glass(frame, kind, list)
 	local isHeader = kind == "header"
-	corners(frame, isHeader and 14 or 6, isHeader and 6 or 14)
-	frame.BackgroundColor3 = THEME.Background
+	local surface = { Frame = frame, Header = isHeader }
+	surface.Corner = corners(frame, 6, 6)
 	self:_part(frame, "BackgroundTransparency", "back", list)
-	self:_part(blur(frame, isHeader and 0 or 0.11), "Transparency", "blur", list)
+	surface.Blur = blur(frame, isHeader and 0 or 0.11)
+	self:_part(surface.Blur, "Transparency", "blur", list)
 	self:_part(shadow(frame, 20, THEME.Background, 0.5), "Transparency", "shadow", list)
 	if not isHeader then
 		self:_part(shadow(frame, 120, THEME.Text, 0.9), "Transparency", "shadow", list)
 	end
+
+	surface.Stroke = create("UIStroke", {
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Thickness = 1.2,
+		Color = THEME.Text,
+	}, frame)
+	self:_part(surface.Stroke, "Transparency", "stroke", list)
+	surface.Edge = create("UIGradient", {
+		Rotation = 60,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(0.5, 0.85),
+			NumberSequenceKeypoint.new(1, 0.15),
+		}),
+	}, surface.Stroke)
+	surface.Sheen = create("UIGradient", {
+		Rotation = 75,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(0.45, 0.6),
+			NumberSequenceKeypoint.new(1, 0.3),
+		}),
+	}, frame)
+
+	table.insert(self.Surfaces, surface)
+	self:_styleSurface(surface)
+end
+
+function Library:_styleSurface(surface)
+	if not surface.Frame.Parent then
+		return
+	end
+	local theme = THEMES[self.Style.Layout]
+	local radius = surface.Header and theme.Header or theme.Body
+	setCorners(surface.Corner, radius[1], radius[2])
+	surface.Frame.BackgroundColor3 = theme.Color
+	surface.Stroke.Color = theme.AccentStroke and self.Style.Accent or THEME.Text
+	surface.Edge.Enabled = theme.Glass == true
+	surface.Sheen.Enabled = theme.Glass == true
+	if surface.Blur then
+		pcall(function()
+			surface.Blur.Strength = Enum.UIBlurStrength[theme.Blur]
+		end)
+	end
+end
+
+function Library:SetLayout(name)
+	if not THEMES[name] then
+		return
+	end
+	self.Style.Layout = name
+	for i = #self.Surfaces, 1, -1 do
+		if self.Surfaces[i].Frame.Parent then
+			self:_styleSurface(self.Surfaces[i])
+		else
+			table.remove(self.Surfaces, i)
+		end
+	end
+	self:_restyle()
+end
+
+function Library:_buildSearch()
+	local holder = box(self.Root, {
+		Name = "Search",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 14),
+		Size = UDim2.fromOffset(280, 34),
+		ZIndex = 8,
+	})
+	local bar = box(holder, { Size = UDim2.new(1, 0, 1, 0) })
+	self:_glass(bar, "header", self.Fades)
+	local input = create("TextBox", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -24, 1, 0),
+		ClearTextOnFocus = false,
+		Font = Enum.Font.SourceSans,
+		PlaceholderText = "Buscar módulo...",
+		PlaceholderColor3 = THEME.SubText,
+		Text = "",
+		TextColor3 = THEME.Text,
+		TextSize = 18,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, bar)
+	self:_fade(self.Fades, input, "TextTransparency")
+	self.SearchBox = input
+
+	local results = box(holder, {
+		Position = UDim2.new(0, 0, 1, 6),
+		Size = UDim2.new(1, 0, 0, 0),
+		Visible = false,
+	})
+	self:_glass(results, "body", self.Fades)
+	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, results)
+
+	local rows, found = {}, {}
+	for i = 1, 6 do
+		local row = button(results, {
+			Size = UDim2.new(1, 0, 0, 28),
+			LayoutOrder = i,
+			Font = Enum.Font.SourceSans,
+			TextColor3 = THEME.Text,
+			Visible = false,
+		})
+		fit(row, 17)
+		rows[i] = row
+		row.MouseButton1Click:Connect(function()
+			local module = found[i]
+			if not module then
+				return
+			end
+			if module.Static then
+				self:Reveal(module)
+			else
+				module:Set(not module.Enabled)
+				row.TextColor3 = module.Enabled and self.Style.Accent or THEME.Text
+			end
+		end)
+		row.MouseButton2Click:Connect(function()
+			if found[i] then
+				self:Reveal(found[i])
+			end
+		end)
+		self:_tooltip(row, "Clic: activar. Clic derecho: ir al módulo.")
+	end
+
+	input:GetPropertyChangedSignal("Text"):Connect(function()
+		found = self:Search(input.Text)
+		local count = math.min(#found, #rows)
+		for i, row in ipairs(rows) do
+			local module = found[i]
+			row.Visible = module ~= nil
+			if module then
+				row.Text = module.Name .. "  ·  " .. module.Panel.Name
+				row.TextColor3 = module.Enabled and self.Style.Accent or THEME.Text
+			end
+		end
+		results.Size = UDim2.new(1, 0, 0, count * 28)
+		results.Visible = count > 0
+	end)
+	input.FocusLost:Connect(function(enter)
+		if enter and found[1] then
+			self:Reveal(found[1])
+		end
+	end)
+end
+
+function Library:Search(query)
+	local tokens = {}
+	for token in string.gmatch(normalize(query), "%S+") do
+		table.insert(tokens, token)
+	end
+	if #tokens == 0 then
+		return {}
+	end
+
+	local ranked = {}
+	for order, module in ipairs(self.Modules) do
+		local name = normalize(module.Name)
+		local panel = normalize(module.Panel.Name)
+		local tip = normalize(module.Tooltip)
+		local settings = ""
+		for key in pairs(module.Values) do
+			settings ..= " " .. normalize(key)
+		end
+
+		local total = 0
+		for _, token in ipairs(tokens) do
+			local best = math.max(
+				matchScore(token, name),
+				matchScore(token, panel) * 0.5,
+				string.find(settings, token, 1, true) and 40 or 0,
+				string.find(tip, token, 1, true) and 30 or 0
+			)
+			if best == 0 then
+				total = 0
+				break
+			end
+			total += best
+		end
+		if total > 0 then
+			table.insert(ranked, { module = module, score = total, order = order })
+		end
+	end
+
+	table.sort(ranked, function(a, b)
+		if a.score ~= b.score then
+			return a.score > b.score
+		end
+		return a.order < b.order
+	end)
+
+	local modules = {}
+	for i, entry in ipairs(ranked) do
+		modules[i] = entry.module
+	end
+	return modules
+end
+
+function Library:Reveal(module)
+	local panel = module.Panel
+	self.SearchBox.Text = ""
+	if panel.Collapsed then
+		panel.Collapsed = false
+		panel:_layout()
+	end
+	if not module.Expanded then
+		module:_expand()
+	end
+	if not panel.Manual and panel.Slot then
+		self.Scroll = math.max(0, panel.Slot.Y - 70)
+		self:_arrange()
+	end
+	module.Title.TextColor3 = Color3.fromRGB(255, 215, 60)
+	tween(module.Title, 1.2, { TextColor3 = module.Enabled and self.Style.Accent or THEME.Text })
 end
 
 function Library:_heading(parent, text, list)
@@ -619,6 +954,8 @@ function Library:SetOpen(open)
 		self.Dragging = nil
 		self:_cancelListen()
 		self:_hideTooltip()
+		self.SearchBox:ReleaseFocus()
+		self.SearchBox.Text = ""
 	end
 	self:_applyFade(self.Fades, open, 0.3)
 
@@ -835,6 +1172,10 @@ function Library:LoadConfig(name)
 	for _, module in ipairs(self.Modules) do
 		local saved = self:_saved(module)
 		if saved then
+			local layout = module.Values["Estilo"]
+			if layout and saved.values and saved.values["Estilo"] then
+				layout.Set(saved.values["Estilo"])
+			end
 			for key, value in pairs(module.Values) do
 				if saved.values and saved.values[key] ~= nil then
 					value.Set(saved.values[key])
@@ -992,6 +1333,23 @@ function Library:_buildSettings()
 		Tooltip = "Colores, transparencia y tamaño de la interfaz.",
 		Static = true,
 		Internal = true,
+	})
+	look:Dropdown({
+		Name = "Estilo",
+		Tooltip = "Diseño completo de la interfaz.",
+		Options = { "Mythos", "Liquid Glass", "Midnight", "Neon" },
+		Default = "Mythos",
+		Callback = function(value)
+			local transparency = THEMES[value].Transparency
+			local slider = look.Values["Transp"]
+			self:SetLayout(value)
+			if slider then
+				slider.Set(transparency)
+			else
+				self.Style.Transparency = transparency
+				self:_restyle()
+			end
+		end,
 	})
 	look:Toggle({
 		Name = "Tooltips",
@@ -1321,6 +1679,7 @@ function Panel:Module(options)
 		Callback = options.Callback,
 		Static = options.Static == true,
 		Internal = options.Internal == true,
+		Tooltip = options.Tooltip,
 		NoSave = options.NoSave == true,
 		Id = self.Name .. "/" .. (options.Name or "Modulo"),
 		Values = {},
@@ -1525,14 +1884,26 @@ end
 
 function Module:_textButton(row)
 	local b = button(row, {
-		Size = UDim2.new(1, 0, 1, 0),
+		Position = UDim2.fromOffset(6, 0),
+		Size = UDim2.new(1, -12, 1, 0),
 		Font = Enum.Font.SourceSans,
 		TextColor3 = THEME.SubText,
 		TextSize = 15,
-		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
+	fit(b, 16)
 	self.Library:_fade(self.Panel.Fades, b, "TextTransparency")
 	return b
+end
+
+function Module:_resizeRow(row, height)
+	local delta = height - row.Size.Y.Offset
+	row.Size = UDim2.new(1, 0, 0, height)
+	self.SettingsHeight += delta
+	self.Settings.Size = UDim2.new(1, 0, 0, self.SettingsHeight)
+	if self.Expanded then
+		tween(self.Holder, 0.25, { Size = UDim2.new(1, 0, 0, MODULE_H + self.SettingsHeight) })
+		self.Panel:_layout()
+	end
 end
 
 function Module:Button(options)
@@ -1600,37 +1971,131 @@ function Module:Toggle(options)
 	return get
 end
 
-function Module:Dropdown(options)
+function Module:_dropdown(options, multi)
+	local library = self.Library
 	local list = options.Options
-	local index = table.find(list, options.Default) or 1
-	local b = self:_textButton(self:_row(24))
-	self.Library:_tooltip(b, options.Tooltip)
-	local function refresh()
-		b.Text = options.Name .. ": " .. tostring(list[index])
+	local selected = {}
+	if multi then
+		for _, item in ipairs(options.Default or {}) do
+			if table.find(list, item) then
+				selected[item] = true
+			end
+		end
+	else
+		selected[list[table.find(list, options.Default) or 1]] = true
 	end
+
+	local closed, optionHeight = 24, 22
+	local row = self:_row(closed)
+	row.ClipsDescendants = true
+	local head = self:_textButton(row)
+	head.Size = UDim2.new(1, -12, 0, closed)
+	library:_tooltip(head, options.Tooltip)
+
+	local open = false
+	local entries = {}
+
+	local function chosen()
+		local out = {}
+		for _, item in ipairs(list) do
+			if selected[item] then
+				table.insert(out, item)
+			end
+		end
+		return out
+	end
+
 	local function get()
-		return list[index]
+		if multi then
+			return chosen()
+		end
+		return chosen()[1]
 	end
-	local function set(item)
-		local found = table.find(list, item)
-		if found and found ~= index then
-			index = found
-			refresh()
-			run(options.Callback, list[index])
+
+	local function refresh()
+		local current = chosen()
+		local summary
+		if #current == 0 then
+			summary = "ninguno"
+		elseif #current <= 2 then
+			summary = table.concat(current, ", ")
+		else
+			summary = #current .. " elegidos"
+		end
+		head.Text = options.Name .. ": " .. summary .. (open and "  ▲" or "  ▼")
+		for item, entry in pairs(entries) do
+			entry.TextColor3 = selected[item] and library.Style.Accent or THEME.SubText
 		end
 	end
-	local function move(step)
-		set(list[(index - 1 + step) % #list + 1])
+
+	local function setOpen(state)
+		open = state
+		self:_resizeRow(row, open and closed + #list * optionHeight or closed)
+		refresh()
 	end
-	b.MouseButton1Click:Connect(function()
-		move(1)
+
+	local function set(new)
+		if multi then
+			if type(new) ~= "table" then
+				return
+			end
+			local before = table.concat(chosen(), "\0")
+			selected = {}
+			for _, item in ipairs(new) do
+				if table.find(list, item) then
+					selected[item] = true
+				end
+			end
+			refresh()
+			if before ~= table.concat(chosen(), "\0") then
+				run(options.Callback, chosen())
+			end
+		elseif table.find(list, new) and not selected[new] then
+			selected = { [new] = true }
+			refresh()
+			run(options.Callback, new)
+		end
+	end
+
+	for i, item in ipairs(list) do
+		local entry = button(row, {
+			Position = UDim2.fromOffset(12, closed + (i - 1) * optionHeight),
+			Size = UDim2.new(1, -24, 0, optionHeight),
+			Font = Enum.Font.SourceSans,
+			Text = tostring(item),
+			TextSize = 15,
+			TextColor3 = THEME.SubText,
+		})
+		fit(entry, 15)
+		library:_fade(self.Panel.Fades, entry, "TextTransparency")
+		entries[item] = entry
+		entry.MouseButton1Click:Connect(function()
+			if multi then
+				selected[item] = not selected[item] or nil
+				refresh()
+				run(options.Callback, chosen())
+			else
+				set(item)
+				setOpen(false)
+			end
+		end)
+	end
+
+	head.MouseButton1Click:Connect(function()
+		setOpen(not open)
 	end)
-	b.MouseButton2Click:Connect(function()
-		move(-1)
-	end)
+	table.insert(library.Refreshers, refresh)
 	refresh()
 	self:_register(options.Name, get, set)
 	return get
+end
+
+function Module:Dropdown(options)
+	return self:_dropdown(options, false)
+end
+
+function Module:MultiDropdown(options)
+	return self:_dropdown(options, true)
 end
 
 function Module:Slider(options)
@@ -1645,8 +2110,8 @@ function Module:Slider(options)
 		Font = Enum.Font.SourceSans,
 		TextColor3 = THEME.SubText,
 		TextSize = 15,
-		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
+	fit(text, 16)
 	local bar = button(row, {
 		Size = UDim2.new(1, -20, 0, 6),
 		Position = UDim2.fromOffset(10, 23),
